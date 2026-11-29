@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
   "announcement": {
-    "id": "20261128-nexora-1.1.0",
+    "id": "20261129-nexora-1.1.2",
     "kind": "update",
-    "title": "Nexora 1.1.0 现已发布",
-    "body": "欢迎升级到 Nexora 1.1.0！本轮更新重点打磨了公告与更新弹窗的动效表现、长文本排版与拉取安全性：\n\n1. 弹窗新增入场与关闭动效\n公告与更新弹窗现支持柔和浮现与轻快淡出过渡；在 Nexora 或 macOS 设置中开启「减少动态效果」时，会自动切换为简洁的淡入淡出。\n\n2. 长公告排版与操作按钮优化\n较长的公告内容可在 Liquid Glass 弹窗内流畅滚动，底部操作按钮始终固定可见；较长的链接按钮支持最多两行换行显示，鼠标悬停即可查看完整文字。\n\n3. 更稳健的公告源大小校验\n在流式读取公告内容时实时限制 64 KiB 上限，即使服务端未返回 Content-Length 也能可靠防护。\n\n可在「设置 → 关于 → 检查更新」升级至 1.1.0，或点击下方查看完整更新日志。",
-    "publishedAt": "2026-11-28T02:01:10Z",
+    "title": "Nexora 1.1.2 现已发布",
+    "body": "• 安装包从 45.2 MiB 缩小到 28.4 MiB，仍包含 Mihomo 和完整的离线路由数据库。\n• 切换 Wi‑Fi 或有线网络时，系统代理会跟随当前主网络服务。网卡暂未就绪时，Nexora 会在连接期间自动重试。\n• 断开连接并恢复系统代理后，Nexora 会暂停高频健康检查。配置页也减少了订阅流量查询的频率。\n• 编辑分流规则时，可以直接搜索目标节点。\n\n打开「设置 → 关于 → 检查更新」升级。",
+    "publishedAt": "2026-11-29T14:11:46Z",
     "displayPolicy": "once",
     "badge": "版本更新",
     "actionTitle": "查看更新日志",
-    "actionURL": "https://github.com/changmax9/nexora/releases/tag/v1.1.0",
+    "actionURL": "https://github.com/changmax9/nexora/releases/tag/v1.1.2",
     "localizations": {
       "en": {
-        "title": "Nexora 1.1.0 Is Now Available",
-        "body": "Welcome to Nexora 1.1.0! This update refines the animations, layout, and feed handling for in-app announcement and update dialogs:\n\n1. Smoother Dialog Transitions\nAnnouncement and update dialogs now lift gently into place on presentation and close with a shorter fade. Enabling Reduce Motion in Nexora or macOS switches both transitions to a simple fade.\n\n2. Improved Long-Announcement Layout\nLonger announcements now scroll smoothly inside the Liquid Glass dialog while keeping the action buttons visible at the bottom. Long action labels wrap onto a second line, with the full text shown on hover.\n\n3. Bounded Announcement Feed Reads\nNexora now enforces the 64 KiB payload limit while reading the announcement feed, including when the server omits Content-Length.\n\nOpen Settings → About → Check for Updates to upgrade to 1.1.0, or view the full release notes below.",
+        "title": "Nexora 1.1.2 Is Now Available",
+        "body": "• The installer is down from 45.2 MiB to 28.4 MiB and still includes Mihomo and the complete offline routing databases.\n• The system proxy follows the primary network service when switching between Wi-Fi and Ethernet. Nexora retries while connected if the adapter is still getting ready.\n• Frequent health checks stop after you disconnect and the system proxy is restored. Profiles also checks subscription quotas less often.\n• You can search for a target node when editing routing rules.\n\nTo upgrade, open Settings → About → Check for Updates.",
         "badge": "Release Notice",
         "actionTitle": "Release Notes"
       }
