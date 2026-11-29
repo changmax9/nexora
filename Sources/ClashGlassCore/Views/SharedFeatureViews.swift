@@ -155,6 +155,7 @@ struct FeatureAction: Identifiable {
 struct SearchCapsule: View {
     @Binding var text: String
     let placeholder: String
+    var clearLabel: String = AppLanguage.system.text(.clearSearch)
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -175,6 +176,7 @@ struct SearchCapsule: View {
                         .foregroundStyle(palette.tertiaryText)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(clearLabel)
             }
         }
         .padding(.horizontal, 12)

@@ -143,6 +143,7 @@ public struct DirectNetworkIdentityFetcher: Sendable {
 public struct NetworkIdentityService: Sendable {
     public let endpoint: URL
     public let ipv4Endpoint: URL
+    var proxySessionConfiguration: @Sendable () -> URLSessionConfiguration = { .ephemeral }
     public let directFetcher: DirectNetworkIdentityFetcher
     public let systemTunnelDetector: @Sendable () -> Bool
 
@@ -163,14 +164,26 @@ public struct NetworkIdentityService: Sendable {
     }
 
     public func fetchViaProxy(host: String, port: Int) async throws -> NetworkIdentity {
-        let proxy = (host, port)
-        let ipv4Data = try await fetchData(from: ipv4Endpoint, proxy: proxy)
+        let configuration = proxySessionConfiguration()
+        configuration.timeoutIntervalForRequest = 6
+        configuration.timeoutIntervalForResource = 8
+        configuration.connectionProxyDictionary = [
+            kCFNetworkProxiesHTTPEnable as String: 1,
+            kCFNetworkProxiesHTTPProxy as String: host,
+            kCFNetworkProxiesHTTPPort as String: port,
+            kCFNetworkProxiesHTTPSEnable as String: 1,
+            kCFNetworkProxiesHTTPSProxy as String: host,
+            kCFNetworkProxiesHTTPSPort as String: port,
+        ]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let ipv4Data = try await fetchData(from: ipv4Endpoint, session: session)
         let ipv4 = try JSONDecoder().decode(IPv4LookupResponse.self, from: ipv4Data).ip
         guard NetworkAddressPolicy.isIPv4(ipv4) else {
             throw NetworkIdentityError.invalidResponse("The proxy did not return an IPv4 address.")
         }
         let identityURL = endpoint.appendingPathComponent(ipv4)
-        let identityData = try await fetchData(from: identityURL, proxy: proxy)
+        let identityData = try await fetchData(from: identityURL, session: session)
         return try NetworkIdentityDecoder.decode(identityData)
     }
 
@@ -226,31 +239,9 @@ public struct NetworkIdentityService: Sendable {
         return candidates.first?.address
     }
 
-    private func fetchData(
-        from url: URL,
-        proxy: (host: String, port: Int)?
-    ) async throws -> Data {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 6
-        configuration.timeoutIntervalForResource = 8
-        if let proxy {
-            configuration.connectionProxyDictionary = [
-                kCFNetworkProxiesHTTPEnable as String: 1,
-                kCFNetworkProxiesHTTPProxy as String: proxy.host,
-                kCFNetworkProxiesHTTPPort as String: proxy.port,
-                kCFNetworkProxiesHTTPSEnable as String: 1,
-                kCFNetworkProxiesHTTPSProxy as String: proxy.host,
-                kCFNetworkProxiesHTTPSPort as String: proxy.port,
-            ]
-        } else {
-            configuration.connectionProxyDictionary = [
-                kCFNetworkProxiesHTTPEnable as String: 0,
-                kCFNetworkProxiesHTTPSEnable as String: 0,
-                kCFNetworkProxiesSOCKSEnable as String: 0,
-            ]
-        }
-        let session = URLSession(configuration: configuration)
+    private func fetchData(from url: URL, session: URLSession) async throws -> Data {
         let (data, response) = try await session.data(from: url)
+        if (response as? HTTPURLResponse)?.statusCode == 429 { throw NetworkIdentityError.rateLimited }
         guard let response = response as? HTTPURLResponse,
               (200..<300).contains(response.statusCode) else {
             throw NetworkIdentityError.invalidResponse(nil)
@@ -260,11 +251,14 @@ public struct NetworkIdentityService: Sendable {
 }
 
 public enum NetworkIdentityError: Error, LocalizedError, Equatable {
+    case rateLimited
     case invalidResponse(String?)
     case commandFailed(String)
 
     public var errorDescription: String? {
         switch self {
+        case .rateLimited:
+            "The network location service is temporarily rate limited."
         case let .invalidResponse(message):
             message ?? "Could not determine the current network location."
         case let .commandFailed(message):

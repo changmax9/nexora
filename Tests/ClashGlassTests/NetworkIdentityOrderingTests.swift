@@ -67,3 +67,58 @@ private final class IdentityOrderingGate: Sendable {
         return true
     }
 }
+
+@MainActor
+@Test func rateLimitedLookupPreservesConfirmedEgressAndDiagnosisAndPanelHasCooldown() async throws {
+    let clock = Mutex(Date())
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var service = NetworkIdentityService(
+        endpoint: URL(string: "https://location.invalid/")!,
+        ipv4Endpoint: URL(string: "https://address.invalid/")!,
+        directFetcher: DirectNetworkIdentityFetcher(executableURL: URL(fileURLWithPath: "/usr/bin/false")),
+        systemTunnelDetector: { false }
+    )
+    service.proxySessionConfiguration = {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RateLimitedIdentityProtocol.self]
+        return config
+    }
+    let store = AppStore(profileRepository: ManagedProfileRepository(rootURL: directory),
+                         networkIdentityService: service, networkPortProbe: { _ in [] },
+                         networkDNSProbe: { _ in [] }, networkEndpointProbe: { _ in [] },
+                         nowProvider: { clock.withLock { $0 } })
+    store.isStarted = true
+    await store.runNetworkDiagnosis()
+    let date = try #require(store.networkDiagnosticReportDate)
+    #expect(store.networkEgressKind == .proxy)
+    await store.refreshNetworkIdentityIfNeeded()
+    #expect(RateLimitedIdentityProtocol.requests.withLock { $0 } == 2)
+    clock.withLock { $0.addTimeInterval(61) }
+    await store.refreshNetworkIdentityIfNeeded()
+    #expect(RateLimitedIdentityProtocol.requests.withLock { $0 } == 4)
+    #expect(store.externalIP == "203.0.113.42")
+    #expect(store.networkEgressKind == .proxy)
+    #expect(store.networkDiagnosticReportDate == date)
+    #expect(!store.isDiagnosticExplanationStale)
+    store.selectedMode = .global
+    await store.refreshNetworkIdentity()
+    #expect(store.networkEgressKind == .unavailable)
+}
+
+private final class RateLimitedIdentityProtocol: URLProtocol, @unchecked Sendable {
+    static let requests = Mutex(0)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let count = Self.requests.withLock { count in count += 1; return count }
+        let status = request.url?.host == "location.invalid" && count > 2 ? 429 : 200
+        let body = request.url?.host == "address.invalid" ? #"{"ip":"203.0.113.42"}"#
+            : #"{"success":true,"ip":"203.0.113.42","country_code":"JP","country":"Japan"}"#
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
+                            httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

@@ -85,6 +85,11 @@ enum RoutingProxyTargetCatalog {
         "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL",
     ]
 
+    static func matching(_ targets: [RoutingProxyTarget], query: String) -> [RoutingProxyTarget] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? targets : targets.filter { $0.name.localizedCaseInsensitiveContains(term) }
+    }
+
     static func staticTargets(fromYAML yaml: String) -> [RoutingProxyTarget] {
         guard let configuration = try? Yams.compose(yaml: yaml) else {
             return []

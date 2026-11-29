@@ -97,7 +97,7 @@ struct ProfilesView: View {
                 }
             }
         }
-        .task { await store.refreshManagedProfileTrafficUsage() }
+        .task { await store.refreshManagedProfileTrafficUsage(ifStale: true) }
         .dropDestination(for: URL.self) { urls, _ in
             let yamlURLs = urls.filter {
                 $0.isFileURL && ["yaml", "yml"].contains($0.pathExtension.lowercased())

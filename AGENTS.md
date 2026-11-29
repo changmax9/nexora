@@ -1,5 +1,9 @@
 # Agent Instructions for Nexora
 
+## 修改代码前
+
+所有 AI 协作者在修复或新增功能前，先阅读 [Nexora 修改前必读](docs/ai-maintenance.md)。其中列出了玻璃 UI 参考组件、弹窗和控件动效、网络恢复约束以及交付验证步骤。
+
 ## Broadcasting User Announcements
 
 When the maintainer asks to publish, update, inspect, or withdraw a user-facing announcement in Nexora (from Codex, Antigravity, Claude Code, or any other AI coding tool), use `./script/announce.py` instead of editing `main` or creating app releases:

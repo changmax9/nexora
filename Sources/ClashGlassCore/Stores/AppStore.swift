@@ -32,9 +32,13 @@ public final class AppStore {
     private let announcementRefreshCooldown: TimeInterval = 1800
     private var previousSystemProxySnapshot: SystemProxySnapshot?
     private var previousSystemProxyService: String?
+    private var previousSystemProxyServiceID: String?
+    private var lastPrimaryPath: PrimaryNetworkPath?
+    private var retryProxyMigration = false
     private var managedSystemProxySnapshot: SystemProxySnapshot?
     private var runtimeTickCount = 0
     @ObservationIgnored private var runtimeMonitorTask: Task<Void, Never>?
+    var isRuntimeMonitorScheduled: Bool { runtimeMonitorTask != nil }
     private let automaticallyMonitorsRuntime: Bool
     private var isRuntimeTickInProgress = false
     private var consecutiveControllerFailures = 0
@@ -50,6 +54,9 @@ public final class AppStore {
     private var runtimeGeneration = 0 {
         didSet { invalidateNetworkDiagnosis() }
     }
+    @ObservationIgnored private var lastIdentityAttempt: Date?
+    @ObservationIgnored private var identityRouteRevision = 0
+    @ObservationIgnored private var lastSuccessfulIdentityRoute: IdentityRoute?
     private var networkIdentityGeneration = 0
     private(set) var isRefreshingNetworkIdentity = false
     public private(set) var isRuntimeTransitioning = false
@@ -60,7 +67,11 @@ public final class AppStore {
     public var isSystemProxyEnabled = false { didSet { if oldValue != isSystemProxyEnabled { invalidateNetworkDiagnosis() } } }
     public var isTunEnabled = false { didSet { if oldValue != isTunEnabled { invalidateNetworkDiagnosis() } } }
     public var proxyHost = "127.0.0.1" { didSet { if oldValue != proxyHost { invalidateNetworkDiagnosis() } } }
-    public var networkService = "Wi-Fi"
+    private var networkServiceOverride: String?
+    public var networkService: String {
+        get { networkServiceOverride ?? systemProxyService.primaryNetwork()?.name ?? "" }
+        set { networkServiceOverride = newValue }
+    }
     public var appearanceMode: AppAppearance = .system {
         didSet {
             userDefaults.set(appearanceMode.rawValue, forKey: "appearanceMode")
@@ -138,6 +149,7 @@ public final class AppStore {
     public private(set) var managedProfiles: [ManagedProfile] = []
     public private(set) var isRefreshingProfileTrafficUsage = false
     public private(set) var profileTrafficRefreshFailures: Set<ManagedProfile.ID> = []
+    @ObservationIgnored private var lastQuotaCheck: [ManagedProfile.ID: Date] = [:]
     public private(set) var selectedManagedProfileID: ManagedProfile.ID?
     var routingOverrides: [RoutingOverride] = []
     private var profileStaticRoutingTargets: [RoutingProxyTarget] = []
@@ -352,6 +364,7 @@ public final class AppStore {
         self.coreService = coreService
         self.apiService = apiService
         self.systemProxyService = systemProxyService
+        lastPrimaryPath = systemProxyService.primaryNetwork()
         systemProxyRecoveryRepository = SystemProxyRecoveryRepository(rootURL: profileRepository.rootURL)
         self.profileRepository = profileRepository
         self.runtimeConfigurationPreparer = runtimeConfigurationPreparer
@@ -502,6 +515,7 @@ public final class AppStore {
     }
 
     public func refreshManagedProfileTrafficUsage(
+        ifStale: Bool = false,
         downloader: ManagedProfileDownloader = ManagedProfileDownloader()
     ) async {
         guard !isRefreshingProfileTrafficUsage else { return }
@@ -510,11 +524,15 @@ public final class AppStore {
         for profile in managedProfiles {
             guard !Task.isCancelled else { return }
             guard let url = profile.subscriptionURL else { continue }
+            let cachedQuota = profile.trafficUsage
+            let lastCheck = lastQuotaCheck[profile.id] ?? (cachedQuota?.source == .subscription ? cachedQuota?.updatedAt : nil)
+            if ifStale, let lastCheck, (0..<900).contains(nowProvider().timeIntervalSince(lastCheck)) { continue }
             do {
-                let download = try await downloader.download(from: url)
+                let usage = try await downloader.trafficUsage(from: url)
                 try Task.checkCancellation()
                 guard let index = managedProfiles.firstIndex(where: { $0.id == profile.id }) else { continue }
-                guard let usage = download.trafficUsage else {
+                lastQuotaCheck[profile.id] = nowProvider()
+                guard let usage else {
                     profileTrafficRefreshFailures.insert(profile.id)
                     continue
                 }
@@ -528,6 +546,7 @@ public final class AppStore {
                 // Keep the last provider snapshot when offline or when a profile was deleted.
                 guard !Task.isCancelled else { return }
                 if managedProfiles.contains(where: { $0.id == profile.id }) {
+                    lastQuotaCheck[profile.id] = nowProvider()
                     profileTrafficRefreshFailures.insert(profile.id)
                 }
             }
@@ -561,6 +580,7 @@ public final class AppStore {
             try? routingOverrideRepository.removeProfile(id)
             profileValidationStates.removeValue(forKey: id)
             profileTrafficRefreshFailures.remove(id)
+            lastQuotaCheck.removeValue(forKey: id)
             reloadManagedProfiles()
             reloadRoutingOverrides()
             if selectedManagedProfile == nil {
@@ -740,7 +760,7 @@ public final class AppStore {
                 }
             }
             if !isSystemProxyEnabled, !isTunEnabled {
-                await applySystemProxy(enabled: true, service: networkService)
+                await applySystemProxy(enabled: true)
             }
             guard isStarted, coreService.isProcessRunning, systemProxyErrorMessage == nil else {
                 throw automationFailure("Nexora could not connect.")
@@ -891,7 +911,7 @@ public final class AppStore {
             handleCoreFailure(coreService.status.failureMessage ?? "Mihomo exited unexpectedly.")
             return false
         }
-        await applySystemProxy(enabled: true, service: networkService)
+        await applySystemProxy(enabled: true)
         guard isSystemProxyEnabled, systemProxyErrorMessage == nil else {
             let failure = lastErrorMessage ?? "Could not apply system proxy settings."
             await stopRuntime(userInitiated: false)
@@ -965,17 +985,43 @@ public final class AppStore {
     public func recoverSystemProxyAfterRelaunch() {
         guard !isStarted, !coreService.isProcessRunning else { return }
         restorePreviousSystemProxy()
+        startRuntimeMonitorIfNeeded()
     }
 
     public func resumeRuntimeAfterWake() async {
-        guard !isRuntimeTransitioning, isCoreRunning || isStarted else { return }
-        // Recreate a stream whose socket may have become stale during sleep.
-        if isStarted { startTrafficStream() }
-        runtimeTickCount = 9
-        await runtimeTick()
+        if !isRuntimeTransitioning, isCoreRunning || isStarted {
+            if isStarted { startTrafficStream() }
+            runtimeTickCount = 9
+            await runtimeTick()
+        }
+        await reconcilePrimaryNetwork(afterWake: true)
     }
 
-    public func toggleSystemProxy(service: String = "Wi-Fi") async {
+    public func primaryNetworkDidChange() async {
+        guard systemProxyService.primaryNetwork() != lastPrimaryPath else { return }
+        await reconcilePrimaryNetwork(afterWake: false)
+    }
+
+    private func reconcilePrimaryNetwork(afterWake: Bool) async {
+        await beginRuntimeTransition()
+        let path = systemProxyService.primaryNetwork()
+        let changed = path != lastPrimaryPath
+        if changed {
+            lastPrimaryPath = path
+            identityRouteRevision += 1
+            invalidateNetworkDiagnosis()
+        }
+        if let path, networkServiceOverride == nil, isStarted,
+           isSystemProxyEnabled || retryProxyMigration,
+           previousSystemProxyServiceID != path.serviceID || retryProxyMigration {
+            await applySystemProxy(enabled: true)
+            retryProxyMigration = systemProxyErrorMessage != nil
+        }
+        endRuntimeTransition()
+        if changed || afterWake { await refreshNetworkIdentity() }
+    }
+
+    public func toggleSystemProxy(service: String? = nil) async {
         guard !isRuntimeTransitioning else { return }
         guard isStarted else {
             if previousSystemProxySnapshot != nil {
@@ -1017,6 +1063,7 @@ public final class AppStore {
             isApplyingOutboundMode = false
             endRuntimeTransition()
         }
+        let originalMode = confirmedOutboundMode
         while let requestedMode = pendingOutboundMode {
             pendingOutboundMode = nil
             switch await requestOutboundModeFromController(requestedMode) {
@@ -1033,6 +1080,7 @@ public final class AppStore {
                 }
             }
         }
+        if isStarted, originalMode != confirmedOutboundMode { await refreshNetworkIdentity() }
     }
 
     public func setTunEnabled(_ enabled: Bool) async {
@@ -1070,6 +1118,8 @@ public final class AppStore {
         }
         if !(await applyTunToController(enabled)) {
             isTunEnabled = previousValue
+        } else if previousValue != isTunEnabled {
+            await refreshNetworkIdentity()
         }
     }
 
@@ -1107,6 +1157,7 @@ public final class AppStore {
                 _ = try await apiService.data(
                     for: .changeProxy(group: targetGroup, proxy: nodeName)
                 )
+                identityRouteRevision += 1
                 invalidateNetworkDiagnosis()
                 selectProxy(groupName: targetGroup, nodeName: nodeName)
                 if let profileID = selectedManagedProfileID {
@@ -1354,6 +1405,12 @@ public final class AppStore {
             guard await checkControllerHealth(), generation == runtimeGeneration else { return }
         }
         guard isStarted else { return }
+        // A newly attached service can appear before networksetup can read or write it.
+        // Retry on the existing monitor even when there is no second path notification.
+        if retryProxyMigration, runtimeTickCount.isMultiple(of: 60) {
+            await reconcilePrimaryNetwork(afterWake: false)
+            guard generation == runtimeGeneration, !isRuntimeTransitioning, isStarted else { return }
+        }
         advanceSpeedGraph()
         if runtimeTickCount.isMultiple(of: 4) {
             await refreshConnections()
@@ -1361,10 +1418,6 @@ public final class AppStore {
         guard generation == runtimeGeneration, !isRuntimeTransitioning, isStarted else { return }
         if runtimeTickCount.isMultiple(of: 10) {
             await refreshRuntimeConfiguration()
-        }
-        guard generation == runtimeGeneration, !isRuntimeTransitioning, isStarted else { return }
-        if runtimeTickCount.isMultiple(of: 20) {
-            await refreshNetworkIdentity()
         }
     }
 
@@ -1495,54 +1548,72 @@ public final class AppStore {
         }
     }
 
-    public func applySystemProxy(enabled: Bool, service: String = "Wi-Fi") async {
-        let wasEnabled = isSystemProxyEnabled
+    public func applySystemProxy(enabled: Bool, service: String? = nil) async {
+        retryProxyMigration = false
         do {
             try loadSystemProxyRecoveryIfNeeded()
-            if enabled, let previousSystemProxyService, previousSystemProxyService != service {
-                guard restorePreviousSystemProxy() else { return }
-            }
-            if enabled, previousSystemProxySnapshot == nil {
-                let snapshot = try systemProxyService.capture(service: service)
-                    .removingProxy(host: proxyHost, httpPort: httpPort, socksPort: socksPort)
-                let managed = SystemProxySnapshot.enabled(host: proxyHost, httpPort: httpPort, socksPort: socksPort)
-                try systemProxyRecoveryRepository.save(.ownedByCurrentProcess(service: service, snapshot: snapshot, managedProxy: managed))
-                previousSystemProxySnapshot = snapshot
-                previousSystemProxyService = service
-                managedSystemProxySnapshot = managed
-            } else if enabled, let snapshot = previousSystemProxySnapshot {
-                let managed = SystemProxySnapshot.enabled(host: proxyHost, httpPort: httpPort, socksPort: socksPort)
-                try systemProxyRecoveryRepository.save(.ownedByCurrentProcess(service: service, snapshot: snapshot, managedProxy: managed))
-                managedSystemProxySnapshot = managed
-            }
-            if !enabled {
+            guard enabled else {
                 restorePreviousSystemProxy()
                 return
             }
-            let command = SystemProxyCommand.enable(
-                service: service, host: proxyHost, httpPort: httpPort, socksPort: socksPort
+            let explicitService = service ?? networkServiceOverride
+            let path = explicitService == nil ? systemProxyService.primaryNetwork() : nil
+            guard let service = explicitService ?? path?.name, !service.isEmpty else {
+                throw SystemProxyError.noActiveService
+            }
+            if let previousSystemProxyService {
+                let sameService = previousSystemProxyServiceID.map { $0 == path?.serviceID }
+                    ?? (previousSystemProxyService == service)
+                if !sameService, !restorePreviousSystemProxy() { return }
+            }
+            let snapshot: SystemProxySnapshot
+            if let previousSystemProxySnapshot {
+                snapshot = previousSystemProxySnapshot
+            } else {
+                snapshot = try systemProxyService.capture(service: service)
+                    .removingProxy(host: proxyHost, httpPort: httpPort, socksPort: socksPort)
+            }
+            let managed = SystemProxySnapshot.enabled(
+                host: proxyHost, httpPort: httpPort, socksPort: socksPort,
+                bypassDomains: snapshot.managedBypassDomains
             )
-            try systemProxyService.apply(command)
+            try systemProxyRecoveryRepository.save(.ownedByCurrentProcess(
+                service: service, serviceID: path?.serviceID, snapshot: snapshot, managedProxy: managed
+            ))
+            previousSystemProxySnapshot = snapshot
+            previousSystemProxyService = service
+            previousSystemProxyServiceID = path?.serviceID
+            managedSystemProxySnapshot = managed
+            try systemProxyService.apply(.enable(
+                service: service, host: proxyHost, httpPort: httpPort, socksPort: socksPort,
+                bypassDomains: managed.bypassDomains == snapshot.bypassDomains ? nil : managed.bypassDomains
+            ))
             isSystemProxyEnabled = enabled
             systemProxyErrorMessage = nil
             lastErrorMessage = nil
         } catch {
             if enabled, previousSystemProxySnapshot != nil {
                 restorePreviousSystemProxy()
-            } else {
-                isSystemProxyEnabled = wasEnabled
             }
             systemProxyErrorMessage = error.localizedDescription
         }
     }
 
+    private var needsRuntimeMonitor: Bool {
+        isCoreRunning || isStarted || (previousSystemProxySnapshot != nil && systemProxyErrorMessage != nil)
+    }
+
     private func startRuntimeMonitorIfNeeded() {
-        guard automaticallyMonitorsRuntime, runtimeMonitorTask == nil else { return }
+        guard automaticallyMonitorsRuntime, needsRuntimeMonitor, runtimeMonitorTask == nil else { return }
         runtimeMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(500)) }
                 catch { return }
                 guard let self else { return }
+                guard self.needsRuntimeMonitor else {
+                    self.runtimeMonitorTask = nil
+                    return
+                }
                 await self.runtimeTick()
             }
         }
@@ -1577,13 +1648,36 @@ public final class AppStore {
         }
     }
 
+    public func refreshNetworkIdentityIfNeeded() async {
+        guard !isRefreshingNetworkIdentity,
+              lastIdentityAttempt.map({ nowProvider().timeIntervalSince($0) >= 60 }) ?? true else { return }
+        await refreshNetworkIdentity()
+    }
+
+    private struct IdentityRoute: Equatable {
+        let runtime: Int
+        let revision: Int
+        let started: Bool
+        let mode: OutboundMode
+        let tun: Bool
+        let host: String
+        let port: Int
+    }
+
+    private var identityRoute: IdentityRoute {
+        IdentityRoute(runtime: runtimeGeneration, revision: identityRouteRevision, started: isStarted,
+                      mode: selectedMode, tun: isTunEnabled, host: proxyHost, port: httpPort)
+    }
+
     public func refreshNetworkIdentity() async {
+        _ = await lookupNetworkIdentity()
+    }
+
+    private func lookupNetworkIdentity() async -> Bool {
+        let route = identityRoute
+        lastIdentityAttempt = nowProvider()
         networkIdentityGeneration += 1
         let requestGeneration = networkIdentityGeneration
-        let runtime = runtimeGeneration
-        let shouldFetchViaProxy = isStarted
-        let requestedHost = proxyHost
-        let requestedPort = httpPort
         isRefreshingNetworkIdentity = true
         defer {
             if requestGeneration == networkIdentityGeneration {
@@ -1592,8 +1686,7 @@ public final class AppStore {
         }
         func isCurrentRequest() -> Bool {
             !Task.isCancelled && requestGeneration == networkIdentityGeneration
-                && runtime == runtimeGeneration && shouldFetchViaProxy == isStarted
-                && requestedHost == proxyHost && requestedPort == httpPort
+                && route == identityRoute
         }
         if let localIP = networkIdentityService.localIPv4Address() {
             intranetIP = localIP
@@ -1606,12 +1699,15 @@ public final class AppStore {
         do {
             let identity: NetworkIdentity
             let resolvedEgress: NetworkEgressKind
-            if shouldFetchViaProxy {
+            if route.started {
                 do {
-                    identity = try await networkIdentityService.fetchViaProxy(host: requestedHost, port: requestedPort)
+                    identity = try await networkIdentityService.fetchViaProxy(host: route.host, port: route.port)
                     resolvedEgress = .proxy
                 } catch {
-                    guard isCurrentRequest() else { return }
+                    guard isCurrentRequest() else { return false }
+                    // A failed location provider cannot establish that traffic switched to direct.
+                    guard lastSuccessfulIdentityRoute != route,
+                          error as? NetworkIdentityError != .rateLimited else { throw error }
                     identity = try await networkIdentityService.fetchDirect()
                     resolvedEgress = directEgressKind
                 }
@@ -1619,22 +1715,27 @@ public final class AppStore {
                 identity = try await networkIdentityService.fetchDirect()
                 resolvedEgress = directEgressKind
             }
-            guard isCurrentRequest() else { return }
+            guard isCurrentRequest() else { return false }
             guard NetworkAddressPolicy.isIPv4(identity.ip) else {
                 throw NetworkIdentityError.invalidResponse(
                     "The network identity service returned IPv6."
                 )
             }
+            lastSuccessfulIdentityRoute = route
             externalIP = identity.ip
             networkCountryCode = identity.countryCode
             networkCountryName = identity.countryName
             networkEgressKind = resolvedEgress
+            return true
         } catch {
-            guard isCurrentRequest() else { return }
+            guard isCurrentRequest() else { return false }
+            guard lastSuccessfulIdentityRoute != route else { return false }
+            lastSuccessfulIdentityRoute = nil
             externalIP = "Unavailable"
             networkCountryCode = ""
             networkCountryName = ""
             networkEgressKind = .unavailable
+            return false
         }
     }
 
@@ -1644,7 +1745,9 @@ public final class AppStore {
         isRunningNetworkDiagnosis = true
         defer { isRunningNetworkDiagnosis = false }
         let generation = runtimeGeneration
-        await refreshNetworkIdentity()
+        let route = identityRoute
+        let hasFreshIdentity = await lookupNetworkIdentity()
+        guard route == identityRoute, !Task.isCancelled else { return }
         let egress = networkEgressKind
         let revision = networkDiagnosticRevision
         let activeSystemTunnel = await networkIdentityService.hasActiveSystemTunnel()
@@ -1669,10 +1772,10 @@ public final class AppStore {
                 isSystemProxyEnabled: isSystemProxyEnabled,
                 isTunEnabled: isTunEnabled,
                 activeSystemTunnel: activeSystemTunnel,
-                egressKind: networkEgressKind,
-                externalIP: externalIP,
-                countryCode: networkCountryCode,
-                countryName: networkCountryName,
+                egressKind: hasFreshIdentity ? egress : .unavailable,
+                externalIP: hasFreshIdentity ? externalIP : "Unavailable",
+                countryCode: hasFreshIdentity ? networkCountryCode : "",
+                countryName: hasFreshIdentity ? networkCountryName : "",
                 intranetIP: intranetIP,
                 httpPort: httpPort,
                 socksPort: socksPort,
@@ -2090,6 +2193,7 @@ public final class AppStore {
             coreService.markRunning()
             coreStatus = coreService.status
             isCoreRunning = true
+            startRuntimeMonitorIfNeeded()
             return true
         }
 
@@ -2280,8 +2384,15 @@ public final class AppStore {
         lastProxyRestoreAttempt = .now
         do {
             let managed = managedSystemProxySnapshot ?? legacyManagedSystemProxySnapshot()
+            let service: String?
+            if let previousSystemProxyServiceID {
+                service = systemProxyService.nameForServiceID(previousSystemProxyServiceID)
+            } else {
+                service = previousSystemProxyService
+            }
+            guard let service else { throw SystemProxyError.noActiveService }
             try systemProxyService.restore(
-                service: previousSystemProxyService ?? networkService,
+                service: service,
                 snapshot: previousSystemProxySnapshot.removingProxy(
                     host: managed.web.host, httpPort: managed.web.port, socksPort: managed.socks.port
                 ),
@@ -2290,6 +2401,7 @@ public final class AppStore {
             try systemProxyRecoveryRepository.clear()
             self.previousSystemProxySnapshot = nil
             previousSystemProxyService = nil
+            previousSystemProxyServiceID = nil
             managedSystemProxySnapshot = nil
             isSystemProxyEnabled = false
             systemProxyErrorMessage = nil
@@ -2305,6 +2417,7 @@ public final class AppStore {
     private func loadSystemProxyRecoveryIfNeeded() throws {
         guard let recovery = try pendingSystemProxyRecovery() else { return }
         previousSystemProxySnapshot = recovery.snapshot
+        previousSystemProxyServiceID = recovery.serviceID
         previousSystemProxyService = recovery.service
         managedSystemProxySnapshot = recovery.managedProxy
     }

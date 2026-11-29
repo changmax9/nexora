@@ -166,3 +166,71 @@ import Testing
 private final class ProxyRecoveryRecorder: Sendable {
     let commands = Mutex<[[String]]>([])
 }
+
+@Test func bypassRecoveryRemovesOnlyDomainsAddedByNexora() throws {
+    let off = SystemProxySettings(enabled: false, host: "", port: 0)
+    let original = SystemProxySnapshot(web: off, secureWeb: off, socks: off, bypassDomains: ["corp.example", "*.LOCAL"])
+    let owned = SystemProxySnapshot.enabled(host: "127.0.0.1", httpPort: 7890, socksPort: 7890,
+                                            bypassDomains: original.managedBypassDomains)
+    #expect(owned.bypassDomains == ["corp.example", "*.LOCAL", "169.254/16"])
+    let edited = SystemProxySnapshot(web: owned.web, secureWeb: owned.secureWeb, socks: owned.socks,
+                                    bypassDomains: ["*.LOCAL", "169.254/16", "added.example"])
+    let recovery = SystemProxyCommand.restore(service: "USB", snapshot: original, current: edited, ownedSnapshot: owned)
+    #expect(recovery.steps.last?.arguments == ["-setproxybypassdomains", "USB", "*.LOCAL", "added.example"])
+
+    let empty = SystemProxySnapshot(web: off, secureWeb: off, socks: off, bypassDomains: [])
+    #expect(SystemProxyCommand.restore(service: "USB", snapshot: empty).steps.last?.arguments
+            == ["-setproxybypassdomains", "USB", "Empty"])
+}
+
+@Test func networksetupCapturesAnEmptyBypassListAndBoundsTheChildLifetime() throws {
+    let capture = SystemProxyService(run: { _, arguments in
+        if arguments.first == "-getproxybypassdomains" { return "There aren't any bypass domains set on USB.\n" }
+        return "Enabled: No\nServer:\nPort: 0\n"
+    })
+    #expect(try capture.capture(service: "USB").bypassDomains == [])
+    let runner = SystemProxyService(commandTimeout: 0.1)
+    let start = ContinuousClock.now
+    #expect(throws: SystemProxyError.commandTimedOut) {
+        try runner.apply(.init(executable: "/bin/sleep", steps: [.init(arguments: ["10"])]))
+    }
+    #expect(start.duration(to: .now) < .seconds(3))
+}
+
+@MainActor
+@Test func switchingPrimaryNetworkRestoresTheRenamedServiceBeforeCapturingTheNext() async throws {
+    let old = PrimaryNetworkPath(serviceID: "a", name: "Office Wi-Fi", addresses: [], routers: [])
+    let new = PrimaryNetworkPath(serviceID: "b", name: "Dock Ethernet", addresses: [], routers: [])
+    let path = Mutex<PrimaryNetworkPath?>(old)
+    let events = Mutex<[String]>([])
+    let off = SystemProxySettings(enabled: false, host: "", port: 0)
+    let original = SystemProxySnapshot(web: off, secureWeb: off, socks: off, bypassDomains: ["internal"])
+    var proxy = SystemProxyService(capture: { service in
+        events.withLock { $0.append("read " + service) }
+        return original
+    }, apply: { command in
+        let service = try #require(command.steps.first?.arguments[1])
+        let action = command.continuesAfterFailure ? "restore " : "enable "
+        events.withLock { $0.append(action + service) }
+        if !command.continuesAfterFailure {
+            #expect(command.steps.last?.arguments == ["-setproxybypassdomains", service, "internal", "*.local", "169.254/16"])
+        }
+    })
+    proxy.primaryNetwork = { path.withLock { $0 } }
+    proxy.nameForServiceID = { $0 == "a" ? "Renamed Wireless" : "Dock Ethernet" }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(systemProxyService: proxy, profileRepository: ManagedProfileRepository(rootURL: root),
+                         networkIdentityService: .init(ipv4Endpoint: URL(string: "fixture-only://identity")!,
+                             directFetcher: .init(executableURL: URL(fileURLWithPath: "/usr/bin/false")),
+                             systemTunnelDetector: { false }))
+    store.isStarted = true
+    await store.applySystemProxy(enabled: true)
+    path.withLock { $0 = new }
+    await store.primaryNetworkDidChange()
+    #expect(events.withLock { $0 } == ["read Office Wi-Fi", "enable Office Wi-Fi", "read Renamed Wireless",
+            "restore Renamed Wireless", "read Renamed Wireless", "read Dock Ethernet", "enable Dock Ethernet"])
+    #expect(try SystemProxyRecoveryRepository(rootURL: root).load()?.serviceID == "b")
+    await store.applySystemProxy(enabled: false)
+    #expect(try SystemProxyRecoveryRepository(rootURL: root).load() == nil)
+}

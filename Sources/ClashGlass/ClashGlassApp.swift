@@ -2,6 +2,7 @@ import AppKit
 import ClashGlassCore
 import Sparkle
 import SwiftUI
+import SystemConfiguration
 
 @main
 struct ClashGlassApp: App {
@@ -56,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, @p
     private var isManualUpdateProbeInProgress = false
     private var manualProbeResolved = false
     private var pendingScheduledUpdateVersion: String?
+    private var networkStore: SCDynamicStore?
     private var wakeObserver: NSObjectProtocol?
     private var automationCatalogObserver: NSObjectProtocol?
     private lazy var updaterController = SPUStandardUpdaterController(
@@ -85,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, @p
     func applicationDidFinishLaunching(_ notification: Notification) {
         store = AppStore.shared
         store?.recoverSystemProxyAfterRelaunch()
+        observePrimaryNetwork()
         NexoraAppShortcuts.updateAppShortcutParameters()
         automationCatalogObserver = NotificationCenter.default.addObserver(
             forName: AutomationProxyNode.catalogDidChange, object: nil, queue: .main
@@ -114,11 +117,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, @p
         }
     }
 
+    private func observePrimaryNetwork() {
+        let callback: SCDynamicStoreCallBack = { _, _, _ in
+            Task { @MainActor in await AppStore.shared.primaryNetworkDidChange() }
+        }
+        guard let session = SCDynamicStoreCreate(nil, "Nexora Network" as CFString, callback, nil),
+              SCDynamicStoreSetNotificationKeys(session,
+                ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"] as CFArray,
+                ["State:/Network/Service/[^/]+/IPv[46]$", "Setup:/Network/Service/[^/]+$"] as CFArray),
+              SCDynamicStoreSetDispatchQueue(session, .main) else { return }
+        networkStore = session
+        Task { await store?.primaryNetworkDidChange() }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         store?.shutdownForApplicationTermination() == false ? .terminateCancel : .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let networkStore { SCDynamicStoreSetDispatchQueue(networkStore, nil) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let automationCatalogObserver { NotificationCenter.default.removeObserver(automationCatalogObserver) }
         store?.shutdownForApplicationTermination()

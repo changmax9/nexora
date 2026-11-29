@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import NexoraTUNSupport
 import Testing
+import Yams
 @testable import ClashGlassCore
 
 private let tunProfile = """
@@ -29,6 +30,29 @@ rules: [MATCH,DIRECT]
     #expect(yaml.contains("dns-hijack:"))
     #expect(!tunProfile.contains(secret))
     #expect(!(try TUNConfiguration.validateAtBoundary(Data(yaml.utf8))).isEmpty)
+}
+
+@Test func tunPreservesScalarSpellingAndRoutingOptionsAcrossBothNormalizations() throws {
+    let yaml = """
+    defaults: &defaults {external-controller: '127.0.0.1:19999', external-ui: /tmp/fixture}
+    <<: *defaults
+    proxies:
+      - {name: Sample, password: 00001234, reality-opts: {short-id: 00123456}}
+    tun: {mtu: 1400, route-exclude-address: [192.0.2.0/24], stack: system, auto-route: false}
+    """
+    let prepared = try TUNConfiguration.normalized(yaml: yaml, secret: String(repeating: "0", count: 32))
+    let validated = try TUNConfiguration.validateAtBoundary(Data(prepared.utf8))
+    for document in [prepared, String(decoding: validated, as: UTF8.self)] {
+        let root = try #require(try Yams.compose(yaml: document))
+        let proxy = try #require(root["proxies"]?.sequence?.first)
+        #expect(proxy["password"]?.scalar?.string == "00001234")
+        #expect(proxy["reality-opts"]?["short-id"]?.scalar?.string == "00123456")
+        #expect(root["tun"]?["mtu"]?.int == 1400)
+        #expect(root["tun"]?["route-exclude-address"]?.sequence?.first?.string == "192.0.2.0/24")
+        #expect(root["tun"]?["stack"]?.string == "gvisor")
+        #expect(root["tun"]?["auto-route"]?.bool == true)
+        #expect(root["external-ui"] == nil)
+    }
 }
 
 @Test func tunBoundaryRejectsMissingSecret() {

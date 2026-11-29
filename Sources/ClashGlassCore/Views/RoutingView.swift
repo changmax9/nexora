@@ -353,13 +353,22 @@ private struct RoutingGlassList: View {
     let onSelect: (RoutingPolicy, String?) -> Void
     let dismiss: () -> Void
 
+    @State private var query = ""
+
     var body: some View {
+        let matches = RoutingProxyTargetCatalog.matching(targets, query: query)
         VStack(alignment: .leading, spacing: 2) {
             Label(title, systemImage: "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+
+            if !targets.isEmpty {
+                SearchCapsule(text: $query, placeholder: language.text(.searchNodes), clearLabel: language.text(.clearSearch))
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 4)
+            }
 
             if showsBuiltInPolicies {
                 RoutingGlassRow(
@@ -381,22 +390,23 @@ private struct RoutingGlassList: View {
                 }
             }
 
-            if targets.isEmpty && !showsBuiltInPolicies {
-                Text(language.text(.noAvailableRoutingNodes))
+            if matches.isEmpty && (!targets.isEmpty || !showsBuiltInPolicies) {
+                Text(language.text(targets.isEmpty ? .noAvailableRoutingNodes : .noMatchingNodes))
                     .font(.system(size: 12, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 12)
-            } else if !targets.isEmpty {
+            } else if !matches.isEmpty {
                 ViewThatFits(in: .vertical) {
-                    targetRows
+                    targetRows(matches)
                     ScrollView(.vertical) {
-                        targetRows
+                        targetRows(matches)
                     }
                     .scrollIndicators(.automatic)
                     .frame(height: 280)
                 }
-                .frame(maxHeight: 280)
+                .frame(maxHeight: 280, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(8)
@@ -404,10 +414,11 @@ private struct RoutingGlassList: View {
         .onKeyPress(.escape) { dismiss(); return .handled }
     }
 
-    private var targetRows: some View {
-        let nodes = targets.filter { !$0.isGroup }
-        let groups = targets.filter(\.isGroup)
+    private func targetRows(_ matches: [RoutingProxyTarget]) -> some View {
+        let nodes = matches.filter { !$0.isGroup }
+        let groups = matches.filter(\.isGroup)
         return VStack(alignment: .leading, spacing: 2) {
+            if !nodes.isEmpty { sectionHeader(language.text(.routingNodesSection)) }
             ForEach(nodes) { target in
                 RoutingGlassRow(
                     title: target.name,
@@ -421,6 +432,7 @@ private struct RoutingGlassList: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 4)
             }
+            if !groups.isEmpty { sectionHeader(language.text(.routingGroupsSection)) }
             ForEach(groups) { target in
                 RoutingGlassRow(
                     title: target.name,
@@ -430,6 +442,14 @@ private struct RoutingGlassList: View {
                 }
             }
         }
+    }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

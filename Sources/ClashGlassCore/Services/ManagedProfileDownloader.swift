@@ -53,7 +53,7 @@ public struct ManagedProfileDownloader: Sendable {
         return url
     }
 
-    public func download(from sourceURL: URL) async throws -> ManagedProfileDownload {
+    private static func subscriptionRequest(for sourceURL: URL) throws -> URLRequest {
         let url = try Self.configurationURL(from: sourceURL.absoluteString)
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
@@ -61,14 +61,33 @@ public struct ManagedProfileDownloader: Sendable {
         // Subscription servers use the client identifier to choose YAML over a generic node list.
         request.setValue("Clash.Meta", forHTTPHeaderField: "User-Agent")
         request.setValue("application/yaml, text/yaml, text/plain, */*", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
-        try Task.checkCancellation()
+        return request
+    }
+
+    private static func checkedResponse(_ response: URLResponse) throws -> HTTPURLResponse {
         guard let response = response as? HTTPURLResponse else {
             throw ManagedProfileDownloadError.invalidResponse
         }
         guard (200..<300).contains(response.statusCode) else {
             throw ManagedProfileDownloadError.httpStatus(response.statusCode)
         }
+        return response
+    }
+
+    public func trafficUsage(from sourceURL: URL) async throws -> ProfileTrafficUsage? {
+        // Keep GET for providers that only include quota headers on subscription downloads.
+        let (bytes, response) = try await session.bytes(for: Self.subscriptionRequest(for: sourceURL))
+        defer { bytes.task.cancel() }
+        try Task.checkCancellation()
+        let http = try Self.checkedResponse(response)
+        return ProfileTrafficUsage(subscriptionUserInfo: http.value(forHTTPHeaderField: "Subscription-Userinfo"))
+    }
+
+    public func download(from sourceURL: URL) async throws -> ManagedProfileDownload {
+        let request = try Self.subscriptionRequest(for: sourceURL)
+        let (data, rawResponse) = try await session.data(for: request)
+        try Task.checkCancellation()
+        let response = try Self.checkedResponse(rawResponse)
         guard !data.isEmpty else {
             throw ManagedProfileDownloadError.emptyResponse
         }
@@ -88,7 +107,7 @@ public struct ManagedProfileDownloader: Sendable {
 
         return ManagedProfileDownload(
             data: data,
-            name: Self.profileName(response: response, url: url),
+            name: Self.profileName(response: response, url: sourceURL),
             trafficUsage: ProfileTrafficUsage(
                 subscriptionUserInfo: response.value(forHTTPHeaderField: "Subscription-Userinfo")
             )

@@ -132,7 +132,7 @@ final class MenuBarPanelController: NSObject {
             guard !Task.isCancelled else {
                 return
             }
-            await self.store.refreshNetworkIdentity()
+            await self.store.refreshNetworkIdentityIfNeeded()
         }
     }
 

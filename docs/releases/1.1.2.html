@@ -1,0 +1,28 @@
+<h3>后台与下载</h3>
+<ul>
+  <li>断开连接且系统代理已恢复后，Nexora 会停止半秒一次的健康检查。重新连接会自动恢复监测。</li>
+  <li>打开配置页时，每个订阅的流量查询间隔为 15 分钟。查询读到服务商的流量响应头后就结束传输。需要最新余额时可以手动刷新。</li>
+  <li>安装包从 1.1.1 的 45.2 MiB 缩小到 28.4 MiB。包内仍包含 Mihomo 和完整的离线路由数据库。</li>
+</ul>
+<h3>网络与分流</h3>
+<ul>
+  <li>公网 IP 随连接、路由和网络变化刷新。短暂超时或限流时，同一路由上已确认的出口信息和诊断报告会保留。</li>
+  <li>系统代理会跟随当前主网络服务，支持有线网卡和重命名的服务。如果新网卡暂未就绪，连接期间会自动重试。接管时加入本地地址绕过，恢复时保留用户的设置。</li>
+  <li>TUN 配置保留节点密码和 short-id 的原始拼写，以及用户设置的 MTU 和排除路由。</li>
+  <li>新增或编辑分流规则时，可以直接搜索目标节点。</li>
+</ul>
+<h3>Background activity and downloads</h3>
+<ul>
+  <li>Half-second health checks stop once the core is idle and system proxy recovery is complete. Monitoring resumes on reconnect.</li>
+  <li>Opening Profiles checks each subscription's quota at most once every 15 minutes. The transfer ends as soon as the provider's response headers arrive. Use Refresh for an immediate check.</li>
+  <li>The installer is 28.4 MiB, down from 45.2 MiB in 1.1.1. Mihomo and the complete offline routing databases remain bundled.</li>
+</ul>
+<h3>Networking and routing</h3>
+<ul>
+  <li>Public IP checks follow connection, route, and network changes. Transient timeouts and rate limits preserve confirmed exit information and diagnostics for the same route.</li>
+  <li>The system proxy follows the primary network service, including Ethernet and renamed services. If a new adapter is not ready, Nexora retries while connected. Local bypass entries are added during use, and user settings are preserved on restoration.</li>
+  <li>TUN preserves the original spelling of node passwords and short IDs, as well as custom MTU and route exclusions.</li>
+  <li>Search for a target node when adding or editing a routing rule.</li>
+</ul>
+<p>适用于 macOS 15 或更高版本的 Apple 芯片 Mac。社区版使用 Apple Development 证书签名，未经 Apple 公证。</p>
+<p>For Apple Silicon Macs running macOS 15 or later. This community build uses an Apple Development signature and has not been notarized by Apple.</p>

@@ -66,7 +66,7 @@ rm -f "$DMG_PATH" "$APPCAST_PATH"
   -volname "Nexora" \
   -srcfolder "$STAGING_DIR" \
   -ov \
-  -format UDZO \
+  -format ULMO \
   "$DMG_PATH"
 
 /usr/bin/hdiutil verify "$DMG_PATH"

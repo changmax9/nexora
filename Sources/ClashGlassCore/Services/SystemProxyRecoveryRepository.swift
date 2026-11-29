@@ -2,6 +2,7 @@ import Foundation
 import Darwin
 
 struct SystemProxyRecoveryState: Codable, Equatable, Sendable {
+    let serviceID: String?
     let service: String
     let snapshot: SystemProxySnapshot
     let managedProxy: SystemProxySnapshot?
@@ -9,10 +10,11 @@ struct SystemProxyRecoveryState: Codable, Equatable, Sendable {
     let ownerExecutablePath: String?
 
     init(
-        service: String, snapshot: SystemProxySnapshot,
+        service: String, serviceID: String? = nil, snapshot: SystemProxySnapshot,
         managedProxy: SystemProxySnapshot? = nil, ownerPID: Int32? = nil,
         ownerExecutablePath: String? = nil
     ) {
+        self.serviceID = serviceID
         self.service = service
         self.snapshot = snapshot
         self.managedProxy = managedProxy
@@ -20,9 +22,9 @@ struct SystemProxyRecoveryState: Codable, Equatable, Sendable {
         self.ownerExecutablePath = ownerExecutablePath
     }
 
-    static func ownedByCurrentProcess(service: String, snapshot: SystemProxySnapshot, managedProxy: SystemProxySnapshot) -> Self {
+    static func ownedByCurrentProcess(service: String, serviceID: String? = nil, snapshot: SystemProxySnapshot, managedProxy: SystemProxySnapshot) -> Self {
         let pid = ProcessInfo.processInfo.processIdentifier
-        return .init(service: service, snapshot: snapshot, managedProxy: managedProxy,
+        return .init(service: service, serviceID: serviceID, snapshot: snapshot, managedProxy: managedProxy,
                      ownerPID: pid, ownerExecutablePath: executablePath(pid: pid))
     }
 

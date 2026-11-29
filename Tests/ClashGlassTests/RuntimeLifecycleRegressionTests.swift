@@ -7,6 +7,68 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct RuntimeLifecycleRegressionTests {
+    @Test func failedMigrationRetriesOnTheSameNetworkWithoutAnotherPathEvent() async throws {
+        let wifi = PrimaryNetworkPath(serviceID: "a", name: "Wireless", addresses: [], routers: [])
+        let ethernet = PrimaryNetworkPath(serviceID: "b", name: "USB Ethernet", addresses: [], routers: [])
+        let path = Mutex(wifi)
+        let ethernetReads = Mutex(0)
+        let previous = RuntimeLifecycleFixture.previousProxy
+        var proxy = SystemProxyService(capture: { service in
+            if service == ethernet.name {
+                let count = ethernetReads.withLock { reads in
+                    reads += 1
+                    return reads
+                }
+                if count == 1 { throw SystemProxyError.noActiveService }
+            }
+            return previous
+        }, apply: { _ in })
+        proxy.primaryNetwork = { path.withLock { $0 } }
+        proxy.nameForServiceID = { $0 == wifi.serviceID ? wifi.name : ethernet.name }
+        let fixture = try await RuntimeLifecycleFixture.make(systemProxy: proxy)
+        defer { fixture.cleanup() }
+        try await fixture.startVPN()
+        path.withLock { $0 = ethernet }
+        await fixture.store.primaryNetworkDidChange()
+        #expect(fixture.store.systemProxyErrorMessage != nil)
+        #expect(!fixture.store.isSystemProxyEnabled)
+        for _ in 0..<59 { await fixture.store.runtimeTick() }
+        #expect(ethernetReads.withLock { $0 } == 1)
+        await fixture.store.runtimeTick()
+        #expect(ethernetReads.withLock { $0 } == 2)
+        #expect(fixture.store.systemProxyErrorMessage == nil)
+        #expect(fixture.store.isSystemProxyEnabled)
+        for _ in 0..<60 { await fixture.store.runtimeTick() }
+        #expect(ethernetReads.withLock { $0 } == 2)
+    }
+
+    @Test func monitorSleepsAfterDisconnectAndResumesOnReconnect() async throws {
+        let fixture = try await RuntimeLifecycleFixture.make(automaticallyMonitorsRuntime: true)
+        defer { fixture.cleanup() }
+        #expect(!fixture.store.isRuntimeMonitorScheduled)
+        try await fixture.startVPN()
+        #expect(fixture.store.isRuntimeMonitorScheduled)
+        await fixture.store.toggleRuntime(configPath: fixture.store.configPath)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while fixture.store.isRuntimeMonitorScheduled, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(!fixture.store.isRuntimeMonitorScheduled)
+        try await fixture.startVPN()
+        #expect(fixture.store.isRuntimeMonitorScheduled)
+    }
+
+    @Test func steadyRuntimeTicksDoNotRequestAnotherPublicIdentity() async throws {
+        let fixture = try await RuntimeLifecycleFixture.make()
+        defer { fixture.cleanup() }
+        try await fixture.startVPN()
+        // A fresh identity lookup would run the fixture's direct lookup and replace this value.
+        fixture.store.externalIP = "203.0.113.99"
+        for _ in 0..<40 { await fixture.store.runtimeTick() }
+        #expect(fixture.store.externalIP == "203.0.113.99")
+        #expect(fixture.store.isStarted)
+    }
+
     @Test func failedDisconnectPreservesTheCoreUntilProxyRestorationCanBeRetried() async throws {
         let fixture = try await RuntimeLifecycleFixture.make(restoreFailuresRemaining: 1)
         defer { fixture.cleanup() }
@@ -933,7 +995,9 @@ private struct RuntimeLifecycleFixture {
         privilegedTUN: (any PrivilegedTUNRuntime)? = nil,
         captureFails: Bool = false,
         restoreFailuresRemaining: Int = 0,
-        ignoresProxyRestore: Bool = false
+        ignoresProxyRestore: Bool = false,
+        automaticallyMonitorsRuntime: Bool = false,
+        systemProxy: SystemProxyService? = nil
     ) async throws -> RuntimeLifecycleFixture {
         let identifier = UUID().uuidString
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(identifier)
@@ -995,7 +1059,7 @@ private struct RuntimeLifecycleFixture {
                 requestBuilder: MihomoAPIRequest(baseURL: URL(string: "http://127.0.0.1:41990")!),
                 session: session
             ),
-            systemProxyService: SystemProxyService(
+            systemProxyService: systemProxy ?? SystemProxyService(
                 capture: { _ in
                     if captureFails {
                         throw NSError(
@@ -1045,8 +1109,9 @@ private struct RuntimeLifecycleFixture {
                 systemTunnelDetector: { false }
             ),
             userDefaults: defaults,
-            automaticallyMonitorsRuntime: false
+            automaticallyMonitorsRuntime: automaticallyMonitorsRuntime
         )
+        if systemProxy == nil { store.networkService = "Wi-Fi" }
         return RuntimeLifecycleFixture(
             directory: directory, repository: repository, profileA: profileA, profileB: profileB,
             sourceB: sourceB, store: store, core: core, controller: controller,

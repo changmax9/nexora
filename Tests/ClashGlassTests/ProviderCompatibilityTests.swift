@@ -228,3 +228,13 @@ private final class ProviderCompatibilityURLProtocol: URLProtocol, @unchecked Se
 
     override func stopLoading() {}
 }
+
+@Test func routingSearchFiltersNodeAndGroupNamesWithoutChangingCatalogOrder() {
+    let targets = [RoutingProxyTarget(name: "香港 01", isGroup: false),
+                   RoutingProxyTarget(name: "Tokyo 01", isGroup: false),
+                   RoutingProxyTarget(name: "Tokyo 自动", isGroup: true)]
+    #expect(RoutingProxyTargetCatalog.matching(targets, query: " tOkYo ") == Array(targets.suffix(2)))
+    #expect(RoutingProxyTargetCatalog.matching(targets, query: "香港") == [targets[0]])
+    #expect(RoutingProxyTargetCatalog.matching(targets, query: "missing").isEmpty)
+    #expect(RoutingProxyTargetCatalog.matching(targets, query: " ") == targets)
+}

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import ClashGlassCore
 
@@ -23,6 +24,45 @@ import Testing
     #expect(download.name == "Work")
     #expect(download.trafficUsage?.remainingGigabytes == 75)
     #expect(String(decoding: download.data, as: UTF8.self).contains("MATCH,DIRECT"))
+}
+
+@Test func quotaReadsHeadersWithoutWaitingForSubscriptionBody() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [ProfileDownloadURLProtocol.self]
+    configuration.timeoutIntervalForResource = 3
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let downloader = ManagedProfileDownloader(session: session)
+    let quota = try await downloader.trafficUsage(from: URL(string: "https://profiles.example.test/unfinished-body")!)
+    #expect(quota?.remainingGigabytes == 75)
+    await #expect(throws: ManagedProfileDownloadError.httpStatus(429)) {
+        try await downloader.trafficUsage(from: URL(string: "https://profiles.example.test/rate-limited")!)
+    }
+}
+
+@MainActor
+@Test func openingProfilesReusesQuotaUntilCooldownButManualRefreshIsImmediate() async throws {
+    let fixture = try ProfileDownloadStoreFixture(rejectConfiguration: false)
+    defer { fixture.cleanUp() }
+    let file = fixture.directory.appendingPathComponent("quota.yaml")
+    try "mixed-port: 7890".write(to: file, atomically: true, encoding: .utf8)
+    _ = try await fixture.repository.importProfile(
+        from: file, subscriptionURL: URL(string: "https://profiles.example.test/count-quota")
+    ) { _ in .success }
+    let clock = Mutex(Date(timeIntervalSince1970: 2_000))
+    let store = AppStore(profileRepository: fixture.repository, nowProvider: { clock.withLock { $0 } })
+    let session = profileDownloadSession()
+    defer { session.invalidateAndCancel() }
+    let downloader = ManagedProfileDownloader(session: session)
+    let before = ProfileDownloadURLProtocol.quotaRequests.withLock { $0 }
+    await store.refreshManagedProfileTrafficUsage(ifStale: true, downloader: downloader)
+    await store.refreshManagedProfileTrafficUsage(ifStale: true, downloader: downloader)
+    #expect(ProfileDownloadURLProtocol.quotaRequests.withLock { $0 } == before + 1)
+    await store.refreshManagedProfileTrafficUsage(downloader: downloader)
+    #expect(ProfileDownloadURLProtocol.quotaRequests.withLock { $0 } == before + 2)
+    clock.withLock { $0.addTimeInterval(900) }
+    await store.refreshManagedProfileTrafficUsage(ifStale: true, downloader: downloader)
+    #expect(ProfileDownloadURLProtocol.quotaRequests.withLock { $0 } == before + 3)
 }
 
 @Test func managedProfileDownloadRejectsHTTPFailuresAndEmptyBodies() async throws {
@@ -266,6 +306,7 @@ private struct ProfileDownloadStoreFixture {
 }
 
 private final class ProfileDownloadURLProtocol: URLProtocol, @unchecked Sendable {
+    static let quotaRequests = Mutex(0)
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host == "profiles.example.test"
     }
@@ -282,9 +323,15 @@ private final class ProfileDownloadURLProtocol: URLProtocol, @unchecked Sendable
 
     private func sendResponse() {
         guard let url = request.url else { return }
+        if url.path == "/count-quota" { Self.quotaRequests.withLock { $0 += 1 } }
+        let status = switch url.path {
+        case "/missing": 404
+        case "/rate-limited": 429
+        default: 200
+        }
         let response = HTTPURLResponse(
             url: url,
-            statusCode: url.path == "/missing" ? 404 : 200,
+            statusCode: status,
             httpVersion: "HTTP/1.1",
             headerFields: [
                 "Content-Disposition": url.path == "/encoded-name"
@@ -307,6 +354,7 @@ private final class ProfileDownloadURLProtocol: URLProtocol, @unchecked Sendable
         default: data = Data(content.utf8)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/unfinished-body" { return }
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }

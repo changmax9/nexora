@@ -60,7 +60,7 @@ public struct ContentView: View {
         } message: {
             Text(store.errorAlertMessage ?? "")
         }
-        .task { await store.refreshNetworkIdentity() }
+        .task { await store.refreshNetworkIdentityIfNeeded() }
         .task { await store.checkForAnnouncement() }
         .onChange(of: store.isStarted) { _, started in
             if started {
