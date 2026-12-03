@@ -50,6 +50,8 @@ func simultaneousNetworkDiagnosesDoNotPublishStaleOrDuplicateProbes(changeRouteD
     """.write(to: executable, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
     let calls = Mutex(0)
+    let probeStarted = AsyncStream<Void>.makeStream()
+    let resumeProbe = AsyncStream<Void>.makeStream()
     let store = AppStore(
         profileRepository: ManagedProfileRepository(rootURL: directory.appendingPathComponent("Managed")),
         networkIdentityService: NetworkIdentityService(
@@ -57,28 +59,33 @@ func simultaneousNetworkDiagnosesDoNotPublishStaleOrDuplicateProbes(changeRouteD
             systemTunnelDetector: { false }
         ),
         networkPortProbe: { targets in
-            calls.withLock { $0 += 1 }
-            try? await Task.sleep(for: .milliseconds(150))
+            let isFirst = calls.withLock { count in
+                count += 1
+                return count == 1
+            }
+            if isFirst {
+                probeStarted.continuation.yield(())
+                var resume = resumeProbe.stream.makeAsyncIterator()
+                _ = await resume.next()
+            }
             return targets.map { .init(label: $0.label, port: $0.port, isListening: false) }
         },
         networkDNSProbe: { _ in [] }, networkEndpointProbe: { _ in [] }
     )
-    let first = Task { await store.runNetworkDiagnosis() }
-    for _ in 0..<1_000 {
-        if store.isRunningNetworkDiagnosis { break }
-        await Task.yield()
+    let first = Task {
+        defer { probeStarted.continuation.finish() }
+        await store.runNetworkDiagnosis()
     }
+    var started = probeStarted.stream.makeAsyncIterator()
+    let didStart = await started.next() != nil
+    try #require(didStart)
     #expect(store.isRunningNetworkDiagnosis)
     await store.runNetworkDiagnosis()
     #expect(store.isRunningNetworkDiagnosis)
     if changeRouteDuringProbe {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while calls.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try #require(calls.withLock { $0 } == 1)
         store.selectedMode = .global
     }
+    resumeProbe.continuation.finish()
     await first.value
     #expect(!store.isRunningNetworkDiagnosis)
     #expect(calls.withLock { $0 } == 1)
