@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
   "announcement": {
-    "id": "20261129-nexora-1.1.2",
+    "id": "20261203-nexora-1.2.0",
     "kind": "update",
-    "title": "Nexora 1.1.2 现已发布",
-    "body": "• 安装包从 45.2 MiB 缩小到 28.4 MiB，仍包含 Mihomo 和完整的离线路由数据库。\n• 切换 Wi‑Fi 或有线网络时，系统代理会跟随当前主网络服务。网卡暂未就绪时，Nexora 会在连接期间自动重试。\n• 断开连接并恢复系统代理后，Nexora 会暂停高频健康检查。配置页也减少了订阅流量查询的频率。\n• 编辑分流规则时，可以直接搜索目标节点。\n\n打开「设置 → 关于 → 检查更新」升级。",
-    "publishedAt": "2026-11-29T14:11:46Z",
+    "title": "Nexora 1.2.0 现已发布",
+    "body": "• 打开「连接 → 按应用」，可以看每个应用正在访问哪些域名，以及活跃连接的上传和下载量。\n• 在「诊断」中检测网址后，展开「为什么走这条线路？」即可查看本次请求的最终主机、命中规则和已确认的出站链路。\n• 长公告现在从首行开始显示，滚动条旁也为正文留出了空间。\n\n前往「设置 → 关于 → 检查更新」升级。",
+    "publishedAt": "2026-12-03T04:57:08Z",
     "displayPolicy": "once",
     "badge": "版本更新",
-    "actionTitle": "查看更新日志",
-    "actionURL": "https://github.com/changmax9/nexora/releases/tag/v1.1.2",
+    "actionTitle": "查看更新说明",
+    "actionURL": "https://github.com/changmax9/nexora/releases/tag/v1.2.0",
     "localizations": {
       "en": {
-        "title": "Nexora 1.1.2 Is Now Available",
-        "body": "• The installer is down from 45.2 MiB to 28.4 MiB and still includes Mihomo and the complete offline routing databases.\n• The system proxy follows the primary network service when switching between Wi-Fi and Ethernet. Nexora retries while connected if the adapter is still getting ready.\n• Frequent health checks stop after you disconnect and the system proxy is restored. Profiles also checks subscription quotas less often.\n• You can search for a target node when editing routing rules.\n\nTo upgrade, open Settings → About → Check for Updates.",
+        "title": "Nexora 1.2.0 is now available",
+        "body": "• Open Connections → By app to see which domains each app is contacting and how much its active connections have uploaded and downloaded.\n• After comparing a website in Diagnostics, expand “Why this route?” to see the final host, matched rule and confirmed outbound chain for the request.\n• Long announcements open at the first line, with room for the scroll bar beside the text.\n\nTo upgrade, open Settings → About → Check for Updates.",
         "badge": "Release Notice",
         "actionTitle": "Release Notes"
       }
