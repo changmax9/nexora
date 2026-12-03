@@ -23,4 +23,21 @@ struct TrafficUsageTotals: Equatable, Sendable {
         guard hasTraffic else { return nil }
         return Double(downloadBytes) / (Double(uploadBytes) + Double(downloadBytes))
     }
+
+    var uploadText: String { Self.byteText(uploadBytes) }
+    var downloadText: String { Self.byteText(downloadBytes) }
+
+    private static func byteText(_ bytes: Int) -> String {
+        let value = Double(bytes)
+        if value >= 1_000_000_000 {
+            return String(format: "%.1f GB", value / 1_000_000_000)
+        }
+        if value >= 1_000_000 {
+            return String(format: "%.1f MB", value / 1_000_000)
+        }
+        if value >= 1_000 {
+            return String(format: "%.1f KB", value / 1_000)
+        }
+        return "\(bytes) B"
+    }
 }

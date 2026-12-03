@@ -3,10 +3,20 @@ import SwiftUI
 struct ConnectionsView: View {
     @Bindable var store: AppStore
     @State private var query = ""
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var localOwners: [ConnectionOwnerQuery: ConnectionApplication] = [:]
+    @AppStorage("connectionListGrouping") private var grouping = ConnectionGrouping.connections
 
     var body: some View {
-        let visibleConnections = filteredConnections
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let usesLocalLookup = grouping == .applications && store.allowsConnectionProcessLookup
+        let ownerQueries: Set<ConnectionOwnerQuery> = usesLocalLookup ? Set(store.connections.compactMap(\.ownerQuery)) : []
+        let entries = ownerQueries.isEmpty ? store.connections : store.connections.map { entry in
+            guard let key = entry.ownerQuery, let owner = localOwners[key] else { return entry }
+            var resolved = entry
+            resolved.application = owner
+            return resolved
+        }
+        let visibleConnections = search.isEmpty ? entries : entries.filter { $0.matches(search, language: store.language) }
         FeaturePage(
             searchText: $query,
             placeholder: "\(store.text(.search)) \(store.text(.connections))",
@@ -24,58 +34,107 @@ struct ConnectionsView: View {
             ]
         ) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    PillSegment(values: ConnectionGrouping.allCases, selection: $grouping) { mode in
+                        store.text(mode == .connections ? .allConnections : .connectionsByApp)
+                    }
+                    Spacer(minLength: 0)
                     StatusChip(
-                        text: "\(store.connections.count) \(store.text(.connections))",
+                        text: "\(visibleConnections.count) \(store.text(.connections))",
                         symbol: "network"
                     )
-                    if visibleConnections.count != store.connections.count {
-                        StatusChip(
-                            text: "\(visibleConnections.count) \(store.text(.search))",
-                            symbol: "line.3.horizontal.decrease.circle"
-                        )
-                    }
-                    Spacer()
                 }
-
                 if visibleConnections.isEmpty {
-                    EmptyGlassState(title: store.text(.noConnections), symbol: "network.slash")
-                } else {
-                    GlassCard(radius: 16, padding: 0) {
-                        LazyVStack(spacing: 0) {
-                            ConnectionHeader(language: store.language)
-                            Divider().opacity(0.16)
-                            ForEach(visibleConnections) { connection in
-                                ConnectionRow(
-                                    connection: connection,
-                                    showsBlock: true,
-                                    closeTitle: store.text(.closeConnection)
-                                ) {
-                                    Task {
-                                        await store.closeConnection(connection)
-                                    }
-                                }
-                                if connection.id != visibleConnections.last?.id {
-                                    Divider().padding(.leading, 16).opacity(0.12)
-                                }
+                    EmptyGlassState(
+                        title: store.text(store.connections.isEmpty ? .noConnections : .noMatchingConnections),
+                        symbol: store.connections.isEmpty ? "network.slash" : "magnifyingglass"
+                    )
+                } else if grouping == .applications {
+                    Text(store.text(.activeConnectionTrafficHint))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    LazyVStack(spacing: 8) {
+                        ForEach(ApplicationConnectionGroup.groups(for: visibleConnections, language: store.language)) { group in
+                            ApplicationConnectionsSection(group: group, language: store.language, query: search) {
+                                connectionTable(group.connections)
                             }
                         }
                     }
+                } else {
+                    GlassCard(radius: 16, padding: 0) { connectionTable(visibleConnections) }
+                }
+            }
+        }
+        .task(id: ownerQueries) {
+            let retained = localOwners.filter { ownerQueries.contains($0.key) }
+            let missing = ownerQueries.subtracting(retained.keys)
+            let found = await LocalConnectionAttribution.lookup(missing)
+            guard !Task.isCancelled else { return }
+            localOwners = retained.merging(found) { _, new in new }
+        }
+    }
+
+    private func connectionTable(_ connections: [ConnectionEntry]) -> some View {
+        LazyVStack(spacing: 0) {
+            ConnectionHeader(language: store.language)
+            Divider().opacity(0.16)
+            ForEach(connections) { connection in
+                ConnectionRow(connection: connection, showsBlock: true, closeTitle: store.text(.closeConnection)) {
+                    Task { await store.closeConnection(connection) }
+                }
+                if connection.id != connections.last?.id {
+                    Divider().padding(.leading, 16).opacity(0.12)
                 }
             }
         }
     }
+}
 
-    private var filteredConnections: [ConnectionEntry] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return store.connections
+private enum ConnectionGrouping: String, CaseIterable, Identifiable {
+    case connections, applications
+    var id: Self { self }
+}
+
+private struct ApplicationConnectionsSection<Rows: View>: View {
+    let group: ApplicationConnectionGroup
+    let language: AppLanguage
+    let query: String
+    @ViewBuilder let rows: () -> Rows
+    @State private var isExpanded = false
+    @State private var searchExpanded = true
+
+    var body: some View {
+        GlassCard(radius: 14, padding: 12) {
+            DisclosureGroup(isExpanded: query.isEmpty ? $isExpanded : $searchExpanded) {
+                rows().padding(.top, 8)
+            } label: {
+                HStack(spacing: 10) {
+                    Text(group.id.title(language: language))
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .lineLimit(1)
+                        .help(group.id == .unknown ? language.text(.applicationNotReported) : group.id.identityLabel)
+                    Text("\(group.connections.count)")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("\(group.connections.count) \(language.text(.connections))")
+                    Spacer(minLength: 4)
+                    amount(group.traffic.uploadText, label: .upload, symbol: "arrow.up")
+                    amount(group.traffic.downloadText, label: .download, symbol: "arrow.down")
+                }
+                .font(.system(size: 12, weight: .medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
         }
-        return store.connections.filter {
-            $0.host.localizedCaseInsensitiveContains(trimmed)
-            || $0.rule.localizedCaseInsensitiveContains(trimmed)
-            || $0.chain.localizedCaseInsensitiveContains(trimmed)
-        }
+        .onChange(of: query) { searchExpanded = true }
+    }
+
+    private func amount(_ text: String, label: AppString, symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+            .monospacedDigit()
+            .fixedSize()
+            .accessibilityLabel("\(language.text(label)) \(text)")
+            .help(language.text(label))
     }
 }
 
@@ -119,19 +178,22 @@ struct ConnectionRow: View {
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(connection.host)
                 Text(connection.rule)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(connection.rule)
                 Text(connection.chain)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(connection.upload)
+                    .help(connection.chain)
+                Text(connection.traffic.uploadText)
                     .monospacedDigit()
                     .lineLimit(1)
                     .frame(width: 64, alignment: .trailing)
-                Text(connection.download)
+                Text(connection.traffic.downloadText)
                     .monospacedDigit()
                     .lineLimit(1)
                     .frame(width: 64, alignment: .trailing)

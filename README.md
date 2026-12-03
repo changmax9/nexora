@@ -22,7 +22,8 @@ TUN state through Mihomo's controller API.
 - Local YAML profile import, validation, selection, rename, and removal
 - Rule, Global, and Direct outbound modes
 - Per-profile routing overrides
-- Proxy latency testing, live traffic charts, and a connection list
+- Proxy latency testing and live traffic charts
+- **Connections → By app** groups active connections by their source application. Expand an app to inspect hosts, rules and proxy chains. Totals follow the current search and update as connections open or close.
 - Website diagnostics comparing direct access and the current Nexora route without disconnecting
 - Menu bar quick access
 - Light, dark, and live system appearance modes
@@ -73,7 +74,7 @@ Build the community DMG locally with an Apple signing identity. This keeps the
 app, Mihomo, and the TUN helper signed by the same team:
 
 ```bash
-CODE_SIGN_IDENTITY="Apple Development: ..." ./script/package_release.sh 1.1.2 --community
+CODE_SIGN_IDENTITY="Apple Development: ..." ./script/package_release.sh 1.2.0 --community
 ```
 
 Stage that exact DMG and a source archive in a draft GitHub Release at a tag

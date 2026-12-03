@@ -16,7 +16,7 @@ import Testing
     let refreshed = try MihomoAPIDecoder.connections(from: response(upload: 30))
     #expect(first.map(\.id) == refreshed.map(\.id))
     #expect(first[0].id != first[1].id)
-    #expect(first[0].upload != refreshed[0].upload)
+    #expect(first[0].traffic.uploadBytes != refreshed[0].traffic.uploadBytes)
 }
 
 @Test func coreLogMemoryKeepsABoundedTailAndTheFullFile() throws {

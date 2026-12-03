@@ -5,6 +5,21 @@ import Yams
 
 @Suite("Configuration parsing regressions")
 struct ConfigurationParsingRegressionTests {
+    @Test(arguments: [
+        ("", "always"), ("find-process-mode: 'off'", "off"), ("find-process-mode: strict", "strict"),
+        ("defaults: &base {find-process-mode: 'off'}\n<<: *base", "off"),
+    ])
+    func applicationAttributionRespectsProfileProcessSettings(setting: (String, String)) throws {
+        let yaml = "mode: rule\n" + setting.0 + "\n"
+        let fixture = try ParsingFixture(yaml: yaml)
+        defer { fixture.remove() }
+        let result = try fixture.preparer.prepare(sourceURL: fixture.sourceURL, runtimeDirectoryURL: fixture.runtimeURL)
+        let runtime = try Yams.compose(yaml: String(contentsOf: result.configURL, encoding: .utf8))
+        #expect(MihomoYAMLValue.value("find-process-mode", in: runtime)?.string == setting.1)
+        #expect(try MihomoConfigurationInspector.inspect(url: result.configURL).allowsProcessLookup == (setting.1 != "off"))
+        #expect(try String(contentsOf: fixture.sourceURL, encoding: .utf8) == yaml)
+    }
+
     @Test func inlineCommentsDoNotBecomeRuntimeValues() throws {
         let settings = try MihomoConfigurationInspector.inspect(yaml: """
         mixed-port: 17890 # local listener

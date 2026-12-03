@@ -41,12 +41,30 @@ public enum WebsiteProbeFailure: String, Equatable, Sendable {
     }
 }
 
+public struct WebsiteRouteEvidence: Equatable, Sendable {
+    public let host: String
+    public let rule: String?
+    public let payload: String?
+    /// Outermost policy group first, final outbound last.
+    public let chain: [String]
+
+    // A GLOBAL log event names the policy but does not identify its selected node.
+    public internal(set) var reportsOnlyGlobalPolicy = false
+
+    public var matchedRule: String? {
+        guard let rule, !rule.isEmpty else { return nil }
+        guard let payload, !payload.isEmpty else { return rule }
+        return "\(rule) · \(payload)"
+    }
+}
+
 public struct WebsiteProbeResult: Equatable, Sendable {
     public let route: WebsiteProbeRoute
     public let statusCode: Int?
     public let latencyMilliseconds: Int?
     public let dnsMilliseconds: Int?
     public let failure: WebsiteProbeFailure?
+    public internal(set) var routeEvidence: WebsiteRouteEvidence?
 
     public init(route: WebsiteProbeRoute, statusCode: Int? = nil, latencyMilliseconds: Int? = nil,
                 dnsMilliseconds: Int? = nil, failure: WebsiteProbeFailure? = nil) {
@@ -96,6 +114,15 @@ public struct WebsiteComparison: Equatable, Sendable {
             let title = language.text(result.route == .direct ? .websiteDirectRoute : .websiteNexoraRoute)
             let timing = result.latencyMilliseconds.map { " · \($0) ms" } ?? ""
             lines.append("\(title): \(result.statusText(language: language))\(timing)")
+            if let evidence = result.routeEvidence {
+                lines.append("\(language.text(.host)): \(evidence.host)")
+                if let rule = evidence.matchedRule { lines.append("\(language.text(.rule)): \(rule)") }
+                if evidence.reportsOnlyGlobalPolicy {
+                    lines.append(language.text(.websiteGlobalPolicyOnly))
+                } else {
+                    lines.append("\(language.text(.chain)): \(evidence.chain.joined(separator: " → "))")
+                }
+            }
         }
         return lines.joined(separator: "\n")
     }

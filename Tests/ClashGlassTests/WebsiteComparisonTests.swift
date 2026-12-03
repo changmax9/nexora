@@ -200,6 +200,66 @@ struct WebsiteComparisonTests {
         #expect(!copy.contains("?token"))
     }
 
+    @Test func routeSnapshotRequiresTheTransferSocketDestinationAndListener() throws {
+        var observed = WebsiteRouteObservation(started: Date(timeIntervalSince1970: 1_700_000_000), listenerPort: 7890)
+        try observed.record(Data(#"{"connections":null}"#.utf8))
+        let data = Data(#"""
+        {"connections":[{"start":"2023-11-14T22:13:21.007Z","chains":["Exit","Regional","Main"],
+        "metadata":{"sourceIP":"::1","sourcePort":"50001","host":"EXAMPLE.test","destinationPort":443,
+        "inboundPort":7890,"network":"tcp"},"upload":0,"download":0,"rule":"DomainSuffix","rulePayload":"example.test"}]}
+        """#.utf8)
+        try observed.record(data)
+        func socket(_ port: Int = 50001, host: String = "example.test", destination: Int = 443) -> WebsiteProbeSocket? {
+            WebsiteProbeSocket(address: "::1", port: port, host: host, destinationPort: destination)
+        }
+        #expect(observed[socket()]?.matchedRule == "DomainSuffix · example.test")
+        #expect(observed[socket()]?.chain == ["Main", "Regional", "Exit"])
+        #expect(observed[socket(50002)] == nil)
+        #expect(observed[socket(host: "redirect.test")] == nil)
+        #expect(observed[socket(destination: 80)] == nil)
+        var otherListener = WebsiteRouteObservation(started: .distantPast, listenerPort: 7891)
+        try otherListener.record(data)
+        #expect(otherListener[socket()] == nil)
+        var later = WebsiteRouteObservation(started: Date(timeIntervalSince1970: 1_700_000_002), listenerPort: 7890)
+        try later.record(data)
+        #expect(later[socket()] == nil)
+        #expect(try MihomoAPIDecoder.connections(from: Data(#"{"connections":null}"#.utf8)).isEmpty)
+    }
+
+    @Test func shortTransfersUseOnlyTheMatchingFreshCoreEvent() throws {
+        let observed = WebsiteRouteObservation(started: Date(timeIntervalSince1970: 1_700_000_000), listenerPort: 7890)
+        let socket = try #require(WebsiteProbeSocket(address: "::1", port: 50001, host: "site.test", destinationPort: 443))
+        func event(_ decision: String, port: Int = 50001, host: String = "site.test", seconds: Int = 21) -> String {
+            #"time="2023-11-14T22:13:\#(seconds).000Z" level=info msg="[TCP] [::1]:\#(port)(curl) --> \#(host):443 \#(decision)""#
+        }
+        let unrelated = [event("using DIRECT", port: 50002), event("using DIRECT", host: "redirect.test"),
+                         event("using DIRECT", seconds: 19)].joined(separator: "\n")
+        #expect(observed.loggedRoute(for: socket, in: unrelated) == nil)
+        let rule = event("match Domain(site.test) using Main[Exit]")
+        let result = observed.loggedRoute(for: socket, in: rule + "\n" + unrelated)
+        #expect(result?.chain == ["Main", "Exit"])
+        #expect(result?.matchedRule == "Domain(site.test)")
+        #expect(observed.loggedRoute(for: socket, in: event("using DIRECT"))?.chain == ["DIRECT"])
+        let global = observed.loggedRoute(for: socket, in: event("using GLOBAL"))
+        #expect(global?.reportsOnlyGlobalPolicy == true)
+        #expect(global?.chain == [])
+        #expect(observed.loggedRoute(for: socket, in: event("match Match using Main[Exit [HK]]"))?.chain == ["Main[Exit [HK]]"])
+    }
+
+    @Test func copiedRouteUsesTheVerifiedFinalHostAndOmitsTheQuery() throws {
+        var forwarded = WebsiteProbeResult(route: .nexora, statusCode: 200)
+        forwarded.routeEvidence = .init(host: "final.example", rule: "DomainSuffix", payload: "final.example",
+                                        chain: ["Policy", "Exit"])
+        let comparison = WebsiteComparison(url: try WebsiteURLInput.normalized("start.example/?token=hidden"),
+                                           context: context(proxy: true), results: [forwarded], date: .now)
+        let report = comparison.copyText(language: .simplifiedChinese)
+        #expect(report.contains("final.example"))
+        #expect(report.contains("DomainSuffix · final.example"))
+        #expect(report.contains("Policy → Exit"))
+        #expect(!report.contains("token"))
+        #expect(!report.contains("hidden"))
+    }
+
     @Test func newLabelsHaveTranslationsForEverySupportedLanguage() {
         for language in AppLanguage.selectableCases where language != .system {
             for key in AppString.allCases where key.rawValue.hasPrefix("website") {

@@ -334,6 +334,7 @@ public final class AppStore {
         proxySnapshotProfileID == selectedManagedProfileID ? proxyGroups : []
     }
     var menuBarPreferredGroupName: String?
+    private(set) var allowsConnectionProcessLookup = true
     var connections: [ConnectionEntry] = []
 
     public init(
@@ -1807,7 +1808,9 @@ public final class AppStore {
         await websiteComparison.run(context: .init(
             proxy: isCoreRunning || isStarted ? .init(host: proxyHost, port: httpPort) : nil,
             mode: selectedMode, hasSystemTunnel: isTunEnabled || systemTunnel
-        ))
+        ), routeSource: WebsiteRouteSource(controller: apiService) { [coreService] in
+            await coreService.recentRoutingOutput()
+        })
     }
 
     public func refreshDiagnosticModelAvailability() {
@@ -2127,6 +2130,7 @@ public final class AppStore {
     private func synchronizeConfiguration(from url: URL) {
         do {
             let settings = try MihomoConfigurationInspector.inspect(url: url)
+            allowsConnectionProcessLookup = settings.allowsProcessLookup
             httpPort = settings.httpPort
             socksPort = settings.socksPort
             selectedMode = settings.mode
@@ -2163,6 +2167,7 @@ public final class AppStore {
         )
         do {
             let settings = try MihomoConfigurationInspector.inspect(url: prepared.configURL)
+            allowsConnectionProcessLookup = settings.allowsProcessLookup
             selectedMode = stagedOutboundMode ?? settings.mode
             confirmedOutboundMode = settings.mode
             isTunEnabled = stagedTunEnabled ?? settings.tunEnabled

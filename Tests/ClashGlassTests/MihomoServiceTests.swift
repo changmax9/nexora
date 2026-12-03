@@ -599,8 +599,8 @@ import Testing
     #expect(rows.first?.host == "api.github.com:443")
     #expect(rows.first?.rule == "DOMAIN-SUFFIX,github.com")
     #expect(rows.first?.chain == "GLOBAL / Hong Kong 01")
-    #expect(rows.first?.upload == "42.0 KB")
-    #expect(rows.first?.download == "1.2 MB")
+    #expect(rows.first?.traffic.uploadText == "42.0 KB")
+    #expect(rows.first?.traffic.downloadText == "1.2 MB")
 }
 
 @Test func mihomoAPIDecoderBuildsConnectionTotals() throws {

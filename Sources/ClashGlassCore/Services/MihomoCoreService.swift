@@ -50,6 +50,11 @@ public final class MihomoCoreService {
     public var supportsPrivilegedTUN: Bool { privilegedTUN != nil }
     public var isPrivilegedRunning: Bool { privilegedTUN?.isRunning == true }
     public func authorizeTUN() throws { try privilegedTUN?.authorize() }
+    func recentRoutingOutput() async -> String {
+        if let privilegedTUN, privilegedTUN.isRunning { return await privilegedTUN.runtimeOutput() }
+        return outputSink?.text ?? ""
+    }
+
     public func tunStartupFailure() async -> String? {
         guard let privilegedTUN, privilegedTUN.isRunning else { return nil }
         let output = await privilegedTUN.runtimeOutput()

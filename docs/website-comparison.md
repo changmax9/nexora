@@ -22,6 +22,15 @@ falls back to a bounded GET with the remaining request budget and a body limit.
 TLS verification is always enabled, redirects stay within HTTP(S), and each route
 has an eight-second budget (with a short minimum for a HEAD fallback).
 
+Expand **Why this route?** below a completed comparison to see the final host,
+matched rule and outbound chain for the Nexora request. After a redirect
+the details refer to the final transfer. Nexora matches curl’s local address
+and port and the destination against Mihomo’s live connection records. For
+short connections it also checks the core’s recent routing events. A GLOBAL
+event can identify the policy without naming its selected node. When neither
+source identifies the transfer, the panel reports that the route is unconfirmed.
+The observation ends with the request.
+
 Input and results are held only in memory. URLs with embedded user/password
 credentials are rejected. No browser cookie jar is used; query strings are
 removed from copied reports. Mode, node, TUN or other network-context changes

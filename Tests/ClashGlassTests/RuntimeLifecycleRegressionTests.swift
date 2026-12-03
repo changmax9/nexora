@@ -730,7 +730,7 @@ struct RuntimeLifecycleRegressionTests {
         try await fixture.startVPN()
         fixture.store.connections = [ConnectionEntry(
             remoteID: "existing-connection", host: "example.net", rule: "MATCH",
-            chain: "DIRECT", upload: "1 KB", download: "2 KB"
+            chain: "DIRECT", traffic: .init(uploadBytes: 1_000, downloadBytes: 2_000)
         )]
         let previousPID = try fixture.corePID()
         let previousConfig = try Data(contentsOf: fixture.repository.runtimeConfigURL)

@@ -240,10 +240,17 @@ private struct GlassModalSheet<Actions: View>: View {
 
             ViewThatFits(in: .vertical) {
                 bodyText(palette: palette)
-                ScrollView(.vertical) { bodyText(palette: palette) }
-                    .frame(height: 250)
+                ScrollView(.vertical) {
+                    bodyText(palette: palette)
+                        // The macOS overlay scroller expands on hover.
+                        .padding(.trailing, 24)
+                        .padding(.vertical, 8)
+                }
+                .defaultScrollAnchor(.top, for: .initialOffset)
+                .frame(height: 250)
+                .clipped()
             }
-            .frame(maxHeight: 250)
+            .frame(maxHeight: 250, alignment: .topLeading)
 
             HStack(spacing: 10) {
                 Spacer(minLength: 0)

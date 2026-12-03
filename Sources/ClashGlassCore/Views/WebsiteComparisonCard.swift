@@ -6,6 +6,7 @@ struct WebsiteComparisonCard: View {
     @Bindable private var comparison: WebsiteComparisonStore
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isURLFocused: Bool
+    @State private var showsRoute = false
 
     init(store: AppStore) {
         self.store = store
@@ -36,6 +37,13 @@ struct WebsiteComparisonCard: View {
                         resultColumn(route: route, palette: palette)
                     }
                 }
+                if let result = comparison.result, !comparison.isStale, result.context.proxy != nil,
+                   let probe = result.results.first(where: { $0.route == .nexora }) {
+                    DisclosureGroup(store.text(.websiteWhyRoute), isExpanded: $showsRoute) {
+                        routeDetails(probe.routeEvidence, mode: result.context.mode)
+                    }
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                }
                 if comparison.isStale {
                     Label(store.text(.websiteStaleHint), systemImage: "arrow.clockwise.circle")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.orange)
@@ -57,6 +65,39 @@ struct WebsiteComparisonCard: View {
             }
         }
         .environment(\.locale, store.language.locale)
+    }
+
+    @ViewBuilder
+    private func routeDetails(_ evidence: WebsiteRouteEvidence?, mode: OutboundMode) -> some View {
+        if let evidence {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
+                routeRow(.host, evidence.host)
+                routeRow(.outboundMode, store.text(mode.titleKey))
+                if let rule = evidence.matchedRule { routeRow(.websiteMatchedRule, rule) }
+                if evidence.reportsOnlyGlobalPolicy {
+                    Text(store.text(.websiteGlobalPolicyOnly)).gridCellColumns(2)
+                } else {
+                    routeRow(.chain, evidence.chain.joined(separator: " → "))
+                }
+            }
+            .padding(.top, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(store.text(.websiteRouteUnobserved))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func routeRow(_ key: AppString, _ value: String) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            Text(store.text(key)).foregroundStyle(.secondary)
+            Text(verbatim: value)
+                .fontWeight(.regular)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
     }
 
     private func heading(palette: GlassPalette) -> some View {

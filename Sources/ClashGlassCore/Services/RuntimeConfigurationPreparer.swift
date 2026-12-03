@@ -211,6 +211,9 @@ public struct RuntimeConfigurationPreparer: Sendable {
         configuration["external-controller"] = Node("127.0.0.1:\(controllerPort)", Tag(.str), .singleQuoted)
         configuration["unified-delay"] = Node("true", Tag(.bool))
         configuration["tcp-concurrent"] = Node("true", Tag(.bool))
+        if MihomoYAMLValue.value("find-process-mode", in: configuration) == nil {
+            configuration["find-process-mode"] = Node("always", Tag(.str))
+        }
         if let dnsListenPort, var dns = MihomoYAMLValue.value("dns", in: configuration), dns.mapping != nil {
             dns["listen"] = Node("127.0.0.1:\(dnsListenPort)", Tag(.str), .singleQuoted)
             configuration["dns"] = dns

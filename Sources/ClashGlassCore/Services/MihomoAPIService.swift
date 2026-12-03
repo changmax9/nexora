@@ -357,20 +357,22 @@ enum MihomoAPIDecoder {
     static func connectionsSnapshot(from data: Data) throws -> ConnectionsSnapshot {
         let response = try JSONDecoder().decode(ConnectionsResponse.self, from: data)
         let entries = response.connections.map { item in
-            let host = item.metadata.host ?? item.metadata.destinationIP ?? item.metadata.destinationAddress ?? "Unknown"
+            let host = [item.metadata.host, item.metadata.destinationIP, item.metadata.destinationAddress]
+                .compactMap { $0 }.first { !$0.isEmpty } ?? "Unknown"
             let port = item.metadata.destinationPort.map { ":\($0)" } ?? ""
             let rawRuleParts: [String?] = [item.rule, item.rulePayload]
             let ruleParts = rawRuleParts.compactMap { value -> String? in
                 guard let value, !value.isEmpty else { return nil }
                 return value
             }
+            let application = ConnectionApplication(process: item.metadata.process, path: item.metadata.processPath)
             return ConnectionEntry(
                 remoteID: item.id,
                 host: "\(host)\(port)",
                 rule: ruleParts.joined(separator: ","),
                 chain: item.chains.joined(separator: " / "),
-                upload: byteText(item.upload),
-                download: byteText(item.download)
+                traffic: TrafficUsageTotals(uploadBytes: item.upload, downloadBytes: item.download),
+                application: application, ownerQuery: application == .unknown ? ConnectionOwnerQuery(item) : nil
             )
         }
         return ConnectionsSnapshot(
@@ -391,20 +393,6 @@ enum MihomoAPIDecoder {
 
     static func groupDelays(from data: Data) throws -> [String: Int] {
         try JSONDecoder().decode([String: Int].self, from: data)
-    }
-
-    static func byteText(_ bytes: Int) -> String {
-        let value = Double(bytes)
-        if value >= 1_000_000_000 {
-            return String(format: "%.1f GB", value / 1_000_000_000)
-        }
-        if value >= 1_000_000 {
-            return String(format: "%.1f MB", value / 1_000_000)
-        }
-        if value >= 1_000 {
-            return String(format: "%.1f KB", value / 1_000)
-        }
-        return "\(bytes) B"
     }
 
     static func regionCode(from name: String) -> String {
@@ -508,14 +496,24 @@ private struct ProxyHistory: Decodable {
     let delay: Int?
 }
 
-private struct ConnectionsResponse: Decodable {
+struct ConnectionsResponse: Decodable {
     let downloadTotal: Int?
     let uploadTotal: Int?
     let connections: [ConnectionResponse]
+
+    enum CodingKeys: CodingKey { case downloadTotal, uploadTotal, connections }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        downloadTotal = try values.decodeIfPresent(Int.self, forKey: .downloadTotal)
+        uploadTotal = try values.decodeIfPresent(Int.self, forKey: .uploadTotal)
+        connections = try values.decode([ConnectionResponse]?.self, forKey: .connections) ?? []
+    }
 }
 
-private struct ConnectionResponse: Decodable {
+struct ConnectionResponse: Decodable {
     let id: String?
+    let start: String?
     let metadata: ConnectionMetadata
     let upload: Int
     let download: Int
@@ -524,31 +522,46 @@ private struct ConnectionResponse: Decodable {
     let rulePayload: String?
 }
 
-private struct ConnectionMetadata: Decodable {
+struct ConnectionMetadata: Decodable {
+    let process: String?
+    let processPath: String?
+    let inboundIP: String?
+    let type: String?
     let host: String?
     let destinationIP: String?
     let destinationAddress: String?
+    let sourceIP: String?
+    let sourcePort: Int?
+    let inboundPort: Int?
+    let network: String?
     let destinationPort: String?
 
     enum CodingKeys: String, CodingKey {
         case host
         case destinationIP
-        case destinationAddress
+        case process, processPath, inboundIP, type
+        case destinationAddress, sourceIP, sourcePort, inboundPort, network
         case destinationPort
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        inboundIP = try container.decodeIfPresent(String.self, forKey: .inboundIP)
+        type = try container.decodeIfPresent(String.self, forKey: .type)
+        process = try container.decodeIfPresent(String.self, forKey: .process)
+        processPath = try container.decodeIfPresent(String.self, forKey: .processPath)
         host = try container.decodeIfPresent(String.self, forKey: .host)
         destinationIP = try container.decodeIfPresent(String.self, forKey: .destinationIP)
         destinationAddress = try container.decodeIfPresent(String.self, forKey: .destinationAddress)
-        if let stringPort = try? container.decodeIfPresent(String.self, forKey: .destinationPort) {
-            destinationPort = stringPort
-        } else if let intPort = try? container.decodeIfPresent(Int.self, forKey: .destinationPort) {
-            destinationPort = "\(intPort)"
-        } else {
-            destinationPort = nil
+        sourceIP = try container.decodeIfPresent(String.self, forKey: .sourceIP)
+        network = try container.decodeIfPresent(String.self, forKey: .network)
+        func portString(_ key: CodingKeys) -> String? {
+            if let value = try? container.decode(String.self, forKey: key) { return value }
+            return (try? container.decode(Int.self, forKey: key)).map(String.init)
         }
+        destinationPort = portString(.destinationPort)
+        sourcePort = portString(.sourcePort).flatMap(Int.init)
+        inboundPort = portString(.inboundPort).flatMap(Int.init)
     }
 }
 

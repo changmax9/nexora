@@ -15,38 +15,36 @@ public struct WebsiteComparisonService: Sendable {
         probeOverride = probe
     }
 
-    public func compare(url: URL, context: WebsiteComparisonContext) async -> WebsiteComparison {
+    public func compare(url: URL, context: WebsiteComparisonContext, routeSource: WebsiteRouteSource? = nil) async -> WebsiteComparison {
         async let direct = probe(url: url, route: .direct, proxy: nil)
-        async let nexora = probeNexora(url: url, proxy: context.proxy)
+        async let nexora = probeNexora(url: url, proxy: context.proxy, routeSource: routeSource)
         return await WebsiteComparison(url: url, context: context, results: [direct, nexora], date: Date())
     }
 
-    private func probeNexora(url: URL, proxy: WebsiteProxyEndpoint?) async -> WebsiteProbeResult {
+    private func probeNexora(url: URL, proxy: WebsiteProxyEndpoint?, routeSource: WebsiteRouteSource?) async -> WebsiteProbeResult {
         guard let proxy, proxy.url != nil else { return .init(route: .nexora, failure: .proxyUnavailable) }
-        return await probe(url: url, route: .nexora, proxy: proxy)
+        return await probe(url: url, route: .nexora, proxy: proxy, routeSource: routeSource)
     }
 
-    private func probe(url: URL, route: WebsiteProbeRoute, proxy: WebsiteProxyEndpoint?) async -> WebsiteProbeResult {
+    private func probe(url: URL, route: WebsiteProbeRoute, proxy: WebsiteProxyEndpoint?, routeSource: WebsiteRouteSource? = nil) async -> WebsiteProbeResult {
         if let probeOverride { return await probeOverride(url, route, proxy) }
         do {
             try Task.checkCancellation()
-            let output = try await WebsiteProbeProcess().run(
-                executable: executableURL, arguments: Self.arguments(url: url, proxy: proxy)
-            )
-            let first = Self.result(data: output.data, exitCode: output.exitCode, route: route)
+            let first = try await transfer(url: url, route: route, proxy: proxy, routeSource: routeSource)
             // Some sites reject HEAD although ordinary browsing works. Fall back
             // to a bounded GET; never download an arbitrary full response body.
             guard [405, 501].contains(first.statusCode ?? 0), first.failure == nil else { return first }
             try Task.checkCancellation()
             let remaining = max(0.2, 8 - Double(first.latencyMilliseconds ?? 0) / 1000)
-            let fallback = try await WebsiteProbeProcess().run(
-                executable: executableURL,
-                arguments: Self.arguments(url: url, proxy: proxy, head: false, timeout: remaining)
+            let fallback = try await transfer(url: url, route: route, proxy: proxy, routeSource: routeSource,
+                                              head: false, timeout: remaining)
+            var combined = WebsiteProbeResult(
+                route: route, statusCode: fallback.statusCode,
+                latencyMilliseconds: (first.latencyMilliseconds ?? 0) + (fallback.latencyMilliseconds ?? 0),
+                dnsMilliseconds: fallback.dnsMilliseconds, failure: fallback.failure
             )
-            let result = Self.result(data: fallback.data, exitCode: fallback.exitCode, route: route)
-            return .init(route: route, statusCode: result.statusCode,
-                         latencyMilliseconds: (first.latencyMilliseconds ?? 0) + (result.latencyMilliseconds ?? 0),
-                         dnsMilliseconds: result.dnsMilliseconds, failure: result.failure)
+            combined.routeEvidence = fallback.routeEvidence
+            return combined
         } catch is CancellationError {
             return .init(route: route, failure: .cancelled)
         } catch {
@@ -54,12 +52,40 @@ public struct WebsiteComparisonService: Sendable {
         }
     }
 
+    private func transfer(url: URL, route: WebsiteProbeRoute, proxy: WebsiteProxyEndpoint?,
+                          routeSource: WebsiteRouteSource?, head: Bool = true, timeout: Double = 8) async throws -> WebsiteProbeResult {
+        var observer: Task<WebsiteRouteObservation, Never>?
+        let started = Date()
+        if let proxy, let routeSource {
+            observer = Task {
+                await WebsiteRouteObservation.capture(
+                    controller: routeSource.controller, listenerPort: proxy.port, started: started
+                )
+            }
+        }
+        defer { observer?.cancel() }
+        let output = try await WebsiteProbeProcess().run(
+            executable: executableURL, arguments: Self.arguments(url: url, proxy: proxy, head: head, timeout: timeout)
+        )
+        observer?.cancel()
+        let metrics = try? JSONDecoder().decode(Metrics.self, from: output.data)
+        var result = Self.result(metrics: metrics, exitCode: output.exitCode, route: route)
+        if let observer, let routeSource, let socket = metrics?.socket {
+            let observed = await observer.value
+            result.routeEvidence = observed[socket]
+            if result.routeEvidence == nil, !Task.isCancelled {
+                result.routeEvidence = observed.loggedRoute(for: socket, in: await routeSource.recentOutput())
+            }
+        }
+        return result
+    }
+
     static func arguments(url: URL, proxy: WebsiteProxyEndpoint?, head: Bool = true, timeout: Double = 8) -> [String] {
         var arguments = [
             "--disable", "--silent", "--show-error", "--globoff",
             "--location", "--max-redirs", "5", "--proto", "=http,https", "--proto-redir", "=http,https",
             "--connect-timeout", "5", "--max-time", String(timeout), "--output", "/dev/null",
-            "--write-out", #"{"status":"%{http_code}","connect":"%{http_connect}","dns":%{time_namelookup},"total":%{time_total}}"#,
+            "--write-out", #"{"status":"%{http_code}","connect":"%{http_connect}","dns":%{time_namelookup},"total":%{time_total},"address":"%{local_ip}","port":%{local_port},"host":"%{urle.host}","destinationPort":%{urle.port}}"#,
         ]
         if head { arguments.append("--head") }
         else { arguments += ["--range", "0-0", "--max-filesize", "262144"] }
@@ -72,10 +98,29 @@ public struct WebsiteComparisonService: Sendable {
         return arguments
     }
 
+    private struct Metrics: Decodable {
+        let status: String
+        let connect: String
+        let dns: Double
+        let total: Double
+        let address: String?
+        let port: Int?
+        let host: String?
+        let destinationPort: Int?
+
+        var socket: WebsiteProbeSocket? {
+            WebsiteProbeSocket(address: address, port: port, host: host, destinationPort: destinationPort)
+        }
+    }
+
     static func result(data: Data, exitCode: Int32, route: WebsiteProbeRoute) -> WebsiteProbeResult {
-        struct Metrics: Decodable { let status: String; let connect: String; let dns: Double; let total: Double }
-        guard let metrics = try? JSONDecoder().decode(Metrics.self, from: data),
-              metrics.total.isFinite, metrics.dns.isFinite else { return .init(route: route, failure: .request) }
+        result(metrics: try? JSONDecoder().decode(Metrics.self, from: data), exitCode: exitCode, route: route)
+    }
+
+    private static func result(metrics: Metrics?, exitCode: Int32, route: WebsiteProbeRoute) -> WebsiteProbeResult {
+        guard let metrics, metrics.total.isFinite, metrics.dns.isFinite else {
+            return .init(route: route, failure: .request)
+        }
         let code = Int(metrics.status) ?? 0
         let status = (100...599).contains(code) ? code : nil
         let failure: WebsiteProbeFailure?

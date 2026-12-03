@@ -90,6 +90,7 @@ public struct ContentView: View {
         return ZStack {
             if modal != nil {
                 Color.black.opacity(colorScheme == .dark ? 0.22 : 0.10)
+                    .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .accessibilityHidden(true)
                     .transition(.opacity)
@@ -102,7 +103,6 @@ public struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea()
         .allowsHitTesting(modal != nil)
         .accessibilityHidden(modal == nil)
         .animation(animation, value: modal?.id)

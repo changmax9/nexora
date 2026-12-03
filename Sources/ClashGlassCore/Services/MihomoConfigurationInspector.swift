@@ -9,6 +9,7 @@ public struct MihomoConfigurationSettings: Equatable, Sendable {
     public let secret: String?
     public let mode: OutboundMode
     public let tunEnabled: Bool
+    public let allowsProcessLookup: Bool
     public let dnsListenHost: String?
     public let dnsListenPort: Int?
 }
@@ -45,6 +46,7 @@ public enum MihomoConfigurationInspector {
             secret: secret?.isEmpty == false ? secret : nil,
             mode: OutboundMode(rawValue: value("mode")?.string?.lowercased() ?? "") ?? .rule,
             tunEnabled: MihomoYAMLValue.value("enable", in: value("tun"))?.bool ?? false,
+            allowsProcessLookup: value("find-process-mode")?.scalar?.string.lowercased() != "off",
             dnsListenHost: dnsListen?.host,
             dnsListenPort: dnsListen?.port
         )

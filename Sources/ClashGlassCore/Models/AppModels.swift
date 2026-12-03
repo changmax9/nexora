@@ -438,16 +438,19 @@ struct ConnectionEntry: Identifiable, Equatable {
     let host: String
     let rule: String
     let chain: String
-    let upload: String
-    let download: String
+    let traffic: TrafficUsageTotals
+    var application: ConnectionApplication
+    let ownerQuery: ConnectionOwnerQuery?
 
-    init(remoteID: String? = nil, host: String, rule: String, chain: String, upload: String, download: String) {
+    init(remoteID: String? = nil, host: String, rule: String, chain: String,
+         traffic: TrafficUsageTotals, application: ConnectionApplication = .unknown, ownerQuery: ConnectionOwnerQuery? = nil) {
         self.remoteID = remoteID.flatMap { $0.isEmpty ? nil : $0 }
         id = self.remoteID ?? UUID().uuidString
         self.host = host
         self.rule = rule
         self.chain = chain
-        self.upload = upload
-        self.download = download
+        self.traffic = traffic
+        self.application = application
+        self.ownerQuery = ownerQuery
     }
 }

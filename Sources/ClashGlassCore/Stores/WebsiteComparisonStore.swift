@@ -24,7 +24,7 @@ public final class WebsiteComparisonStore {
 
     public init(service: WebsiteComparisonService = WebsiteComparisonService()) { self.service = service }
 
-    public func run(context: WebsiteComparisonContext) async {
+    public func run(context: WebsiteComparisonContext, routeSource: WebsiteRouteSource? = nil) async {
         guard !isRunning else { return }
         guard let url = try? WebsiteURLInput.normalized(input) else {
             isInputInvalid = true
@@ -38,7 +38,7 @@ public final class WebsiteComparisonStore {
         isStale = false
         result = nil
         let service = service
-        let task = Task { await service.compare(url: url, context: context) }
+        let task = Task { await service.compare(url: url, context: context, routeSource: routeSource) }
         request = task
         let completed = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         guard revision == generation else { return }
