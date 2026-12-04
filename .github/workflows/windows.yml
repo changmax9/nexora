@@ -9,6 +9,12 @@ on:
       - 'windows/**'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
+    inputs:
+      wintun_smoke:
+        description: 'Run opt-in live Wintun adapter smoke check (no default-route changes)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -85,3 +91,12 @@ jobs:
           path: windows/src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           retention-days: 30
+      - name: Run opt-in live Wintun adapter smoke check
+        if: github.event_name == 'workflow_dispatch' && inputs.wintun_smoke
+        timeout-minutes: 2
+        env:
+          NEXORA_WINTUN_SMOKE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked --release --manifest-path src-tauri/Cargo.toml engine::tests::tun_smoke::windows_wintun_smoke -- --ignored --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

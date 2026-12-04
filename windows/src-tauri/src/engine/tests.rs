@@ -11,6 +11,8 @@ use super::yaml::{collect_anchors, map_get, parse_yaml, ScalarStyle};
 
 #[path = "tests_lifecycle.rs"]
 mod lifecycle;
+#[path = "tests_tun_smoke.rs"]
+mod tun_smoke;
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
