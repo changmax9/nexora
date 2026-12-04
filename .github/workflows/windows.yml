@@ -1,0 +1,72 @@
+name: Nexora Windows
+on:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexora-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            windows/src-tauri/target
+          key: windows-x64-rust-v1-${{ hashFiles('windows/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            windows-x64-rust-v1-
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Prepare and verify pinned runtime assets
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/runtime.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/runtime.py --verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build NSIS installer
+        run: npm run tauri -- build --bundles nsis -- --locked
+      - name: Run native Rust tests
+        run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml
+      - name: Exercise installed app, isolated Mihomo, and WinINet lifecycle
+        run: pwsh -NoProfile -File scripts/smoke.ps1
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nexora-Windows-x64
+          path: windows/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 30
