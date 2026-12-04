@@ -394,7 +394,11 @@ async fn verify_live_wintun(
 
     let description = adapter["description"].as_str().unwrap_or("");
     let driver_description = description.to_ascii_lowercase();
-    if !driver_description.contains("wintun") && !driver_description.contains("sing-tun") {
+    // Mihomo's pinned Windows build gives the Wintun device a branded description.
+    if driver_description != "meta tunnel"
+        && !driver_description.contains("wintun")
+        && !driver_description.contains("sing-tun")
+    {
         return Err(format!(
             "Created adapter '{device}' does not report a Wintun driver description: {adapter}"
         ));
