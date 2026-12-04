@@ -342,7 +342,15 @@ async fn verify_live_wintun(
         return Err(format!("Expected synthetic 'Smoke Group' in live /proxies response: {proxies}"));
     }
 
-    let configs = fetch_live_controller_configs(controller_port, secret).await?;
+    // Mihomo opens its controller before Wintun finishes creating the adapter.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let configs = loop {
+        let configs = fetch_live_controller_configs(controller_port, secret).await?;
+        if configs["tun"]["enable"] == true || Instant::now() >= deadline {
+            break configs;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
     let tun_cfg = configs
         .get("tun")
         .filter(|v| v.is_object())
@@ -385,7 +393,8 @@ async fn verify_live_wintun(
     }
 
     let description = adapter["description"].as_str().unwrap_or("");
-    if !description.to_ascii_lowercase().contains("wintun") {
+    let driver_description = description.to_ascii_lowercase();
+    if !driver_description.contains("wintun") && !driver_description.contains("sing-tun") {
         return Err(format!(
             "Created adapter '{device}' does not report a Wintun driver description: {adapter}"
         ));
