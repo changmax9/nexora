@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -210,6 +211,15 @@ pub fn stage_runtime_assets(
     Ok(())
 }
 
+fn build_mihomo_args(derived: &DerivedConfig) -> Vec<OsString> {
+    vec![
+        OsString::from("-d"),
+        derived.runtime_dir.as_os_str().to_os_string(),
+        OsString::from("-f"),
+        derived.config_path.as_os_str().to_os_string(),
+    ]
+}
+
 pub async fn launch<F>(
     binary: &Path,
     derived: &DerivedConfig,
@@ -228,11 +238,7 @@ where
         .map_err(|e| format!("Failed to open Mihomo error log: {e}"))?;
 
     let mut cmd = Command::new(binary);
-    cmd.arg("-m")
-        .arg("-d")
-        .arg(&derived.runtime_dir)
-        .arg("-f")
-        .arg(&derived.config_path)
+    cmd.args(build_mihomo_args(derived))
         .current_dir(&derived.runtime_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
@@ -321,4 +327,34 @@ fn read_last_log_line(path: &Path, secret: &str) -> Option<String> {
     let sanitized = line.replace(secret, "[redacted]");
     let clipped: String = sanitized.chars().take(240).collect();
     Some(clipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_args_use_default_mmdb_mode_without_forced_geodata_flag() {
+        let derived = DerivedConfig {
+            config_path: PathBuf::from("runtime/config.yaml"),
+            runtime_dir: PathBuf::from("runtime"),
+            mixed_port: 17890,
+            controller_port: 19090,
+            secret: "a".repeat(64),
+        };
+        let args = build_mihomo_args(&derived);
+        assert!(
+            !args.iter().any(|arg| arg == "-m"),
+            "mihomo must not be forced into geodata-mode via -m: {args:?}"
+        );
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("-d"),
+                OsString::from("runtime"),
+                OsString::from("-f"),
+                OsString::from("runtime/config.yaml"),
+            ]
+        );
+    }
 }

@@ -1,11 +1,20 @@
 //! Validated Program Files paths for elevated Windows TUN execution.
 //!
-//! Prerequisite: Windows Program Files ACL inheritance protects `<ProgramFiles>\Nexora`
-//! and directories created beneath it from non-administrator modification.
+//! Security model distinction:
+//! - Install parent (`<ProgramFiles>\Nexora` and `<ProgramFiles>\Nexora\runtime`): relies on
+//!   Windows Program Files inherited ACLs (administrator-only write; standard users may read/execute).
+//! - Elevated data directory (`<ProgramFiles>\Nexora\tun-data`): does NOT rely on inherited
+//!   Program Files read permissions. On Windows, `ensure_data_dir` creates and verifies a
+//!   protected (non-inheriting) admin-only ACL via `tun_acl` (SYSTEM and BUILTIN\Administrators
+//!   full control only, owned by BUILTIN\Administrators).
 
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+
+#[cfg(windows)]
+#[path = "tun_acl.rs"]
+mod tun_acl;
 
 pub const INSTALL_DIR_NAME: &str = "Nexora";
 pub const PROTECTED_DATA_DIR_NAME: &str = "tun-data";
@@ -19,19 +28,46 @@ pub struct ProtectedTunPaths {
 }
 
 impl ProtectedTunPaths {
-    /// Creates the elevated data directory beneath the verified installation root
-    /// if it does not yet exist, then re-validates that it is a real directory
-    /// without reparse points.
+    /// Creates or validates the elevated data directory beneath the verified installation
+    /// root, enforcing a protected admin-only ACL on Windows and rejecting reparse points
+    /// both before ACL inspection/creation and after creation.
     pub fn ensure_data_dir(&self) -> Result<&Path, String> {
         verify_chain(&self.install_root, true, "installation path")?;
-        if let Err(err) = fs::create_dir(&self.data_dir) {
-            if err.kind() != io::ErrorKind::AlreadyExists {
+
+        // Reject reparse points and non-directories before inspecting ACLs or creating.
+        match inspect_entry(&self.data_dir)? {
+            EntryKind::Missing | EntryKind::Dir => {}
+            EntryKind::ReparsePoint => {
                 return Err(format!(
-                    "failed to create protected data directory {}: {err}",
+                    "protected data path contains reparse point: {}",
+                    self.data_dir.display()
+                ));
+            }
+            EntryKind::File => {
+                return Err(format!(
+                    "protected data path must be a directory, found file: {}",
                     self.data_dir.display()
                 ));
             }
         }
+
+        #[cfg(windows)]
+        {
+            tun_acl::ensure_admin_directory(&self.data_dir)?;
+        }
+
+        #[cfg(not(windows))]
+        {
+            if let Err(err) = fs::create_dir(&self.data_dir) {
+                if err.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(format!(
+                        "failed to create protected data directory {}: {err}",
+                        self.data_dir.display()
+                    ));
+                }
+            }
+        }
+
         verify_chain(&self.data_dir, true, "protected data path")?;
         let canon_install = canonicalize_checked(&self.install_root, "installation path")?;
         let canon_data = canonicalize_checked(&self.data_dir, "protected data path")?;
@@ -469,6 +505,35 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    fn is_current_process_elevated() -> bool {
+        use windows_sys::Win32::Security::{
+            CheckTokenMembership, CreateWellKnownSid, WinBuiltinAdministratorsSid, PSID,
+            SECURITY_MAX_SID_SIZE,
+        };
+
+        #[repr(C, align(4))]
+        struct SidBuf([u8; SECURITY_MAX_SID_SIZE as usize]);
+
+        let mut buf = SidBuf([0u8; SECURITY_MAX_SID_SIZE as usize]);
+        let mut size = SECURITY_MAX_SID_SIZE;
+        let sid = buf.0.as_mut_ptr() as PSID;
+        let ok = unsafe {
+            CreateWellKnownSid(
+                WinBuiltinAdministratorsSid,
+                std::ptr::null_mut(),
+                sid,
+                &mut size,
+            )
+        };
+        if ok == 0 {
+            return false;
+        }
+        let mut is_member = 0;
+        let checked = unsafe { CheckTokenMembership(std::ptr::null_mut(), sid, &mut is_member) };
+        checked != 0 && is_member != 0
+    }
+
     #[test]
     fn accepts_valid_installation_and_ensures_data_dir() {
         let tmp = TestDir::new("valid");
@@ -485,12 +550,60 @@ mod tests {
             pf.join(INSTALL_DIR_NAME).join("runtime")
         );
 
+        #[cfg(windows)]
+        if !is_current_process_elevated() {
+            return;
+        }
+
         let created = paths.ensure_data_dir().expect("create protected data dir");
         assert!(created.is_dir());
+
+        // Second call must idempotently validate the existing protected directory.
+        let ensured_again = paths
+            .ensure_data_dir()
+            .expect("revalidate existing protected data dir");
+        assert_eq!(ensured_again, created);
 
         let revalidated =
             resolve_protected_paths_in(&pf, &exe).expect("valid layout with existing data dir");
         assert_eq!(revalidated, paths);
+    }
+
+    #[test]
+    fn ensure_data_dir_rejects_preexisting_reparse_point() {
+        let tmp = TestDir::new("ensure-reparse-data");
+        let (pf, exe) = setup_valid_install(&tmp.path, "pf");
+        let paths = resolve_protected_paths_in(&pf, &exe).expect("valid layout before link");
+
+        let outside = tmp.path.join("outside_ensure_data");
+        fs::create_dir_all(&outside).expect("create outside dir");
+        assert!(
+            create_dir_reparse(&paths.data_dir, &outside),
+            "create dir reparse"
+        );
+
+        let err = paths.ensure_data_dir().unwrap_err();
+        assert!(err.contains("reparse point"), "got: {err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ensure_data_dir_rejects_non_admin_preexisting_acl() {
+        if !is_current_process_elevated() {
+            return;
+        }
+        let tmp = TestDir::new("weak-acl-data");
+        let (pf, exe) = setup_valid_install(&tmp.path, "Program Files");
+        let paths = resolve_protected_paths_in(&pf, &exe).expect("valid layout");
+
+        // Pre-create with inherited temp-dir permissions instead of protected admin-only ACL.
+        fs::create_dir(&paths.data_dir).expect("create weak-acl data dir");
+
+        let err = paths.ensure_data_dir().unwrap_err();
+        assert!(
+            err.contains("DACL") || err.contains("Administrators"),
+            "expected admin ACL rejection, got: {err}"
+        );
     }
 
     #[test]

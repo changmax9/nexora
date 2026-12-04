@@ -3,6 +3,7 @@
 mod announcements;
 mod diagnostics;
 mod engine;
+mod instance;
 mod system;
 mod tun_paths;
 
@@ -312,13 +313,19 @@ fn prepare_tun_session_from_paths(paths: &tun_paths::ProtectedTunPaths) -> Resul
     })
 }
 
-fn init_tun_session() -> Result<TunSession, String> {
+fn require_elevated_tun_session() -> Result<(), String> {
     if !system::is_elevated() {
-        return Err(
-            "TUN mode requires launching the Program Files installation of Nexora as Administrator with --tun-session."
-                .into(),
-        );
+        return Err(concat!(
+            "TUN mode requires launching the Program Files installation of Nexora as Administrator with --tun-session.\n\n",
+            "If Nexora is already running in normal mode, quit it from the system tray first."
+        )
+        .into());
     }
+    Ok(())
+}
+
+fn init_tun_session() -> Result<TunSession, String> {
+    require_elevated_tun_session()?;
     let paths = tun_paths::protected_tun_paths()?;
     let session = prepare_tun_session_from_paths(&paths)?;
     clear_webview2_env_overrides();
@@ -332,20 +339,57 @@ fn init_tun_session() -> Result<TunSession, String> {
 }
 
 fn main() {
-    let tun_session = if has_tun_session_arg(std::env::args_os().skip(1)) {
-        match init_tun_session() {
-            Ok(session) => Some(session),
+    let is_tun_session = has_tun_session_arg(std::env::args_os().skip(1));
+    let (tun_session, instance_guard) = if is_tun_session {
+        if let Err(err) = require_elevated_tun_session() {
+            instance::report_startup_error("Nexora TUN Session", &err);
+            std::process::exit(1);
+        }
+        let guard = match instance::acquire(instance::InstanceMode::TunSession) {
+            Ok(guard) => guard,
             Err(err) => {
-                eprintln!("Nexora TUN session startup failed: {err}");
+                instance::report_startup_error("Nexora TUN Session", &err.user_message());
                 std::process::exit(1);
             }
-        }
+        };
+        let session = match init_tun_session() {
+            Ok(session) => session,
+            Err(err) => {
+                drop(guard);
+                instance::report_startup_error(
+                    "Nexora TUN Session",
+                    &format!("Nexora TUN session startup failed:\n\n{err}"),
+                );
+                std::process::exit(1);
+            }
+        };
+        (Some(session), guard)
     } else {
-        None
+        let guard = match instance::acquire(instance::InstanceMode::Normal) {
+            Ok(guard) => guard,
+            Err(err) => {
+                instance::report_startup_error("Nexora", &err.user_message());
+                std::process::exit(1);
+            }
+        };
+        (None, guard)
     };
 
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+    let mut builder = tauri::Builder::default();
+    if !is_tun_session {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            show(app);
+            if has_tun_session_arg(args.iter().skip(1)) {
+                use tauri_plugin_dialog::DialogExt;
+                app.dialog()
+                    .message(instance::StartupBlock::NormalRunning.user_message())
+                    .title("Nexora TUN Session")
+                    .show(|_| {});
+            }
+        }));
+    }
+
+    let app = match builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![command])
@@ -414,7 +458,21 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("Nexora startup failed");
+    {
+        Ok(app) => app,
+        Err(err) => {
+            drop(instance_guard);
+            if is_tun_session {
+                instance::report_startup_error(
+                    "Nexora TUN Session",
+                    &format!("Nexora TUN session startup failed:\n\n{err}"),
+                );
+            } else {
+                eprintln!("Nexora startup failed: {err}");
+            }
+            std::process::exit(1);
+        }
+    };
     app.run(|app, event| {
         if let RunEvent::ExitRequested { code, api, .. } = event {
             if !app.state::<AppState>().lifecycle.is_cleaned() {
@@ -423,6 +481,7 @@ fn main() {
             }
         }
     });
+    drop(instance_guard);
 }
 
 fn tray_labels(locale: &str) -> (&'static str, &'static str) {

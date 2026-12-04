@@ -64,9 +64,12 @@ export function buildSmokeFixtureYaml() {
   return [
     'mixed-port: 17890',
     'mode: rule',
+    'geo-auto-update: false',
     'geox-url:',
     '  mmdb: http://127.0.0.1:1/disabled-mmdb',
     '  geosite: http://127.0.0.1:1/disabled-geosite',
+    '  geoip: http://127.0.0.1:1/disabled-geoip',
+    '  asn: http://127.0.0.1:1/disabled-asn',
     'proxy-groups:',
     '  - name: Smoke Group',
     '    type: select',
@@ -77,6 +80,17 @@ export function buildSmokeFixtureYaml() {
     '  - GEOIP,CN,DIRECT',
     '  - MATCH,DIRECT',
   ].join('\n');
+}
+
+export function formatCdpException(exceptionDetails) {
+  const exc = exceptionDetails?.exception;
+  if (typeof exc?.description === 'string' && exc.description.length > 0) {
+    return exc.description;
+  }
+  if (exc && 'value' in exc && exc.value != null) {
+    return typeof exc.value === 'string' ? exc.value : JSON.stringify(exc.value);
+  }
+  return exceptionDetails?.text || 'WebView evaluation failed';
 }
 
 async function connectCdp(cdpOrigin, maxAttempts = 90) {
@@ -139,7 +153,7 @@ async function connectCdp(cdpOrigin, maxAttempts = 90) {
     try {
       const result = await response;
       if (result.exceptionDetails) {
-        throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+        throw new Error(formatCdpException(result.exceptionDetails));
       }
       return result.result?.value;
     } finally {
@@ -229,6 +243,7 @@ export async function runSmoke({
     // Exercise active diagnostics cancellation against a hanging loopback socket.
     const cancelStart = Date.now();
     const pendingCompare = invoke('compare', { url: `http://127.0.0.1:${stallServer.address().port}` });
+    pendingCompare.catch(() => {});
     await pause(120);
     await invoke('cancelCompare');
     await assert.rejects(pendingCompare, /cancelled/i, 'In-flight compare must abort on cancelCompare');

@@ -38,8 +38,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Cache Rust dependencies
-        uses: actions/cache@v4
+      - name: Restore Rust dependency cache
+        id: rust-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -58,7 +59,21 @@ jobs:
           python scripts/runtime.py --verify
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build NSIS installer
-        run: npm run tauri -- build --bundles nsis -- --locked
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'src-tauri/target/release/bundle/nsis'
+          npm run tauri -- build --bundles nsis -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save Rust dependency cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            windows/src-tauri/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Run native Rust tests
         run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml
       - name: Exercise installed app, isolated Mihomo, and WinINet lifecycle

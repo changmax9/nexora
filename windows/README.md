@@ -4,7 +4,7 @@ Desktop Tauri v2 client for Mihomo on Windows x64 with WinINet system-proxy jour
 
 ## Requirements
 
-- **Runtime**: Windows 10 or Windows 11 (x64) with Microsoft Edge WebView2 Runtime. Per-user NSIS installation requires no Administrator elevation; Administrator privileges are only needed to enable TUN mode.
+- **Runtime**: Windows 10 or Windows 11 (x64) with Microsoft Edge WebView2 Runtime. The NSIS installer uses `installMode: "both"` (per-user or per-machine) and can still request a UAC elevation prompt even when selecting a current-user install; after installation, normal system-proxy usage runs without Administrator privileges, while Administrator privileges are required to enable TUN mode.
 - **Native build**:
   - Windows x64 with Visual Studio C++ Build Tools (MSVC)
   - Rust stable (`x86_64-pc-windows-msvc`)
@@ -26,21 +26,23 @@ Desktop Tauri v2 client for Mihomo on Windows x64 with WinINet system-proxy jour
 | `geosite.dat` | `v2fly/domain-list-community` `20261203122625` (`dlc.dat`) | 2.32 MiB | 322 KiB | Offline `GEOSITE` rules |
 | License & source notices (7 files) | Matched upstream tags (`GPL-3.0`, Wintun, `CC-BY-SA-4.0`, `MIT`) | 56 KiB | — | Redistribution compliance & provenance |
 
-**Lightweight tradeoff**: Bundling `geoip.metadb` + `geosite.dat` adds **2.30 MiB LZMA** (9.61 MiB uncompressed) to the NSIS installer so standard `GEOIP` (default MMDB mode) and `GEOSITE` rules work offline on first launch. `geoip.dat` (~16.0 MiB raw, only used when a profile sets `geodata-mode: true`) and `ASN.mmdb` (~8.7 MiB raw, only used for `IP-ASN` rules and lacking long-retained immutable upstream releases) are intentionally omitted (~24.6 MiB uncompressed saved); Mihomo fetches them on demand if a profile requires them.
+**Lightweight tradeoff**: Bundling `geoip.metadb` + `geosite.dat` adds **2.30 MiB LZMA** (9.61 MiB uncompressed) to the NSIS installer so standard `GEOIP` (default MMDB mode, without forcing `-m`) and `GEOSITE` rules work offline on first launch. `geoip.dat` (~16.0 MiB raw, only used when a profile sets `geodata-mode: true`) and `ASN.mmdb` (~8.7 MiB raw, only used for `IP-ASN` rules and lacking long-retained immutable upstream releases) are intentionally omitted (~24.6 MiB uncompressed saved); normal profiles with explicit Geo settings keep their configuration, while privileged TUN mode locks `geodata-mode: false` and `geo-auto-update: false` and strips `geox-url`/`geo-update-interval` overrides.
 
 ## Provider & TUN Limits
 
 - **Immutable profiles**: Imported subscription files are stored as source profiles; runtime overrides are written to a derived config with controller bound exclusively to `127.0.0.1` and a per-launch random secret.
 - **External controller / UI keys**: `external-controller-unix`, `external-controller-pipe`, `external-controller-tls`, and `external-ui*` directives are stripped from derived configs.
-- **TUN elevation (`--tun-session`)**: Enabling TUN requires installing Nexora per-machine into `C:\Program Files\Nexora` (choose per-machine / all users in the NSIS installer) and launching it explicitly as Administrator with `--tun-session`:
+- **TUN elevation (`--tun-session`)**: Enabling TUN requires installing Nexora per-machine into `C:\Program Files\Nexora` (choose per-machine / all users in the NSIS installer). Because Nexora uses single-instance enforcement and hides to the system tray when the window is closed, **quit any running normal Nexora instance from the system tray (`Quit`) first**, then launch the installed `nexora-windows.exe` binary explicitly as Administrator with `--tun-session`:
   ```powershell
-  & "$env:ProgramFiles\Nexora\Nexora.exe" --tun-session
+  & "$env:ProgramFiles\Nexora\nexora-windows.exe" --tun-session
   ```
   Before creating the Tauri app, `--tun-session` verifies Administrator elevation, resolves and validates protected app/working/WebView2 directories under `<ProgramFiles>\Nexora\tun-data`, clears `WEBVIEW2_*` environment overrides, and verifies pinned `mihomo.exe` and `wintun.dll` SHA-256 digests. Normal non-elevated launches reject TUN activation and keep standard system-proxy mode available.
-- **TUN provider restrictions**:
+- **Separate protected TUN config**: `--tun-session` keeps its own administrator-protected configuration, imported profiles, custom rules, and WebView2 state under `<ProgramFiles>\Nexora\tun-data` (`tun-data\app` and `tun-data\webview2`), completely separate from the per-user `%LOCALAPPDATA%` store used by normal launches. Profiles and rules must be imported or configured separately inside `--tun-session`.
+- **TUN provider & Geo restrictions**:
   - `proxy-providers` and `rule-providers` with `type: file` (external local file paths) are rejected in TUN mode; use `inline` or `http` providers instead.
   - Provider `path` values must be relative (no absolute paths, drive prefixes, or `..` traversal) and are rewritten into isolated `providers/<uuid>.yaml` files under Nexora's app data directory.
   - External TLS certificate file paths are rejected in TUN mode; inline PEM certificates are required so elevated Mihomo does not read arbitrary local files.
+  - Derived TUN configs force `geodata-mode: false` and `geo-auto-update: false` and strip profile `geo-update-interval` and `geox-url` overrides so elevated Mihomo uses the bundled offline Geo databases rather than downloading `geoip.dat` or fetching from profile-supplied URLs.
 - **Security boundary**: `tauri.conf.json` disables `withGlobalTauri`, enforces a local-only CSP (`connect-src 'self' ipc: http://ipc.localhost`, no remote hosts, no `unsafe-eval`), and `capabilities/main.json` grants only `core:event:default` to the local `main` window.
 
 ## Native Verification (Windows x64)

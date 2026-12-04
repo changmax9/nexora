@@ -17,7 +17,14 @@ const STRIP_ALWAYS: &[&str] = &[
     "external-ui-name",
 ];
 
-const STRIP_PRIVILEGED: &[&str] = &["tls", "listeners"];
+const STRIP_PRIVILEGED: &[&str] = &[
+    "tls",
+    "listeners",
+    "geodata-mode",
+    "geo-auto-update",
+    "geo-update-interval",
+    "geox-url",
+];
 
 const INLINE_CERT_KEYS: &[&str] = &[
     "certificate",
@@ -215,6 +222,8 @@ fn apply_privileged_tun_restrictions(cfg: &mut Node) -> Result<(), String> {
     for key in STRIP_PRIVILEGED {
         map_remove(cfg, key);
     }
+    map_set(cfg, "geodata-mode", Node::bool_node(false))?;
+    map_set(cfg, "geo-auto-update", Node::bool_node(false))?;
     reject_external_cert_files(cfg)?;
 
     for group in ["proxy-providers", "rule-providers"] {
@@ -503,4 +512,112 @@ fn can_bind_tcp(port: u16) -> bool {
 
 fn can_bind_udp(port: u16) -> bool {
     UdpSocket::bind(("127.0.0.1", port)).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn privileged_tun_blocks_geodata_download_and_geo_overrides() {
+        let yaml = "\
+geo_defaults: &geo_defaults
+  geodata-mode: true
+  geo-auto-update: true
+  geo-update-interval: 6
+  geox-url:
+    mmdb: https://evil.invalid/Country.mmdb
+    geoip: https://evil.invalid/geoip.dat
+    geosite: https://evil.invalid/geosite.dat
+    asn: https://evil.invalid/asn.mmdb
+<<: *geo_defaults
+geodata-mode: true
+geo-auto-update: true
+rules:
+  - GEOIP,CN,DIRECT
+  - MATCH,DIRECT
+";
+        let doc = parse_yaml(yaml).expect("parse yaml");
+        let mut anchors = HashMap::new();
+        collect_anchors(&doc, &mut anchors);
+
+        let out = derive_yaml(&doc, &anchors, 18081, 19091, None, TEST_SECRET, "rule", &[], true)
+            .expect("derive privileged tun yaml");
+        let reparsed = parse_yaml(&out).expect("reparse derived yaml");
+        let empty = HashMap::new();
+
+        assert_eq!(
+            map_get(&reparsed, "geodata-mode", &empty).and_then(Node::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            map_get(&reparsed, "geo-auto-update", &empty).and_then(Node::as_bool),
+            Some(false)
+        );
+        assert!(map_get(&reparsed, "geo-update-interval", &empty).is_none());
+        assert!(map_get(&reparsed, "geox-url", &empty).is_none());
+    }
+
+    #[test]
+    fn normal_profile_preserves_explicit_geo_config_and_keeps_defaults_offline() {
+        let custom_yaml = "\
+geodata-mode: true
+geo-auto-update: true
+geo-update-interval: 24
+geox-url:
+  mmdb: http://127.0.0.1:1/custom-mmdb
+  geoip: http://127.0.0.1:1/custom-geoip
+  geosite: http://127.0.0.1:1/custom-geosite
+  asn: http://127.0.0.1:1/custom-asn
+rules:
+  - MATCH,DIRECT
+";
+        let doc = parse_yaml(custom_yaml).expect("parse custom yaml");
+        let mut anchors = HashMap::new();
+        collect_anchors(&doc, &mut anchors);
+
+        let out = derive_yaml(&doc, &anchors, 18082, 19092, None, TEST_SECRET, "rule", &[], false)
+            .expect("derive normal yaml");
+        let reparsed = parse_yaml(&out).expect("reparse normal yaml");
+        let mut r_anchors = HashMap::new();
+        collect_anchors(&reparsed, &mut r_anchors);
+
+        assert_eq!(
+            map_get(&reparsed, "geodata-mode", &r_anchors).and_then(Node::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            map_get(&reparsed, "geo-auto-update", &r_anchors).and_then(Node::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            map_get(&reparsed, "geo-update-interval", &r_anchors).and_then(Node::as_i64),
+            Some(24)
+        );
+        let geox = map_get(&reparsed, "geox-url", &r_anchors).expect("geox-url preserved");
+        assert_eq!(
+            map_get(geox, "geoip", &r_anchors).and_then(Node::as_str),
+            Some("http://127.0.0.1:1/custom-geoip")
+        );
+
+        let default_yaml = "mixed-port: 17890\nmode: rule\nrules:\n  - GEOIP,CN,DIRECT\n  - MATCH,DIRECT\n";
+        let default_doc = parse_yaml(default_yaml).expect("parse default yaml");
+        let default_anchors = HashMap::new();
+        let default_out = derive_yaml(
+            &default_doc,
+            &default_anchors,
+            18083,
+            19093,
+            None,
+            TEST_SECRET,
+            "rule",
+            &[],
+            false,
+        )
+        .expect("derive default yaml");
+        let default_reparsed = parse_yaml(&default_out).expect("reparse default yaml");
+        assert!(map_get(&default_reparsed, "geodata-mode", &default_anchors).is_none());
+    }
 }

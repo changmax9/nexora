@@ -26,6 +26,8 @@ pub use runtime::{
 
 const TUN_SESSION_REQUIRED_ERR: &str =
     "TUN mode requires launching the Program Files installation of Nexora as Administrator with --tun-session.";
+const TUN_SESSION_PROXY_DISABLED_ERR: &str =
+    "System proxy is disabled in elevated TUN sessions. Use TUN mode here, or quit this tray app and run normal Nexora for system proxy.";
 
 pub(crate) trait SystemOps: Send + Sync {
     fn recover_proxy(&self, data: &Path) -> Result<(), String>;
@@ -35,6 +37,18 @@ pub(crate) trait SystemOps: Send + Sync {
     fn verify_tun_core(&self, binary: &Path) -> Result<(), String>;
     fn expected_wintun_sha256(&self) -> Option<&'static str>;
     fn supervise(&self, child: &Child) -> Result<ChildGuard, String>;
+
+    fn system_proxy_allowed(&self) -> bool {
+        true
+    }
+
+    fn check_tun_ready(&self) -> Result<(), String> {
+        if self.tun_authorized() {
+            Ok(())
+        } else {
+            Err(TUN_SESSION_REQUIRED_ERR.into())
+        }
+    }
 }
 
 pub(crate) struct LiveSystemOps {
@@ -49,14 +63,23 @@ impl LiveSystemOps {
 
 impl SystemOps for LiveSystemOps {
     fn recover_proxy(&self, data: &Path) -> Result<(), String> {
+        if !self.system_proxy_allowed() {
+            return Ok(());
+        }
         system::recover_proxy(data)
     }
 
     fn set_proxy(&self, data: &Path, port: Option<u16>) -> Result<(), String> {
+        if !self.system_proxy_allowed() {
+            return Err(TUN_SESSION_PROXY_DISABLED_ERR.into());
+        }
         system::set_proxy(data, port)
     }
 
     fn proxy_owned(&self, data: &Path) -> Result<bool, String> {
+        if !self.system_proxy_allowed() {
+            return Ok(false);
+        }
         system::proxy_owned(data)
     }
 
@@ -69,6 +92,17 @@ impl SystemOps for LiveSystemOps {
         {
             self.tun_authorized
         }
+    }
+
+    fn system_proxy_allowed(&self) -> bool {
+        !self.tun_authorized
+    }
+
+    fn check_tun_ready(&self) -> Result<(), String> {
+        if !self.tun_authorized() {
+            return Err(TUN_SESSION_REQUIRED_ERR.into());
+        }
+        crate::instance::ensure_no_normal_instance_running()
     }
 
     fn verify_tun_core(&self, binary: &Path) -> Result<(), String> {
@@ -110,8 +144,12 @@ impl Engine {
         sys: Box<dyn SystemOps>,
     ) -> Result<Self, String> {
         let store = ProfileStore::load(data.clone())?;
-        let _ = sys.recover_proxy(&data);
-        let system_proxy = sys.proxy_owned(&data).unwrap_or(false);
+        let system_proxy = if sys.system_proxy_allowed() {
+            let _ = sys.recover_proxy(&data);
+            sys.proxy_owned(&data).unwrap_or(false)
+        } else {
+            false
+        };
         Ok(Self {
             data,
             resources,
@@ -180,7 +218,9 @@ impl Engine {
         if exited {
             self.core = None;
             self.running_tun = false;
-            if self.system_proxy || self.sys.proxy_owned(&self.data).unwrap_or(false) {
+            if self.sys.system_proxy_allowed()
+                && (self.system_proxy || self.sys.proxy_owned(&self.data).unwrap_or(false))
+            {
                 if self.sys.set_proxy(&self.data, None).is_ok() {
                     self.system_proxy = false;
                 } else {
@@ -265,6 +305,12 @@ impl Engine {
             .get("enabled")
             .and_then(Value::as_bool)
             .ok_or_else(|| "Missing boolean 'enabled' field.".to_owned())?;
+        if !self.sys.system_proxy_allowed() {
+            if !enabled && !self.system_proxy {
+                return Ok(self.status_json());
+            }
+            return Err(TUN_SESSION_PROXY_DISABLED_ERR.into());
+        }
         if enabled {
             let port = self
                 .proxy_port()
@@ -284,8 +330,8 @@ impl Engine {
             .get("enabled")
             .and_then(Value::as_bool)
             .ok_or_else(|| "Missing boolean 'enabled' field.".to_owned())?;
-        if enabled && !self.sys.tun_authorized() {
-            return Err(TUN_SESSION_REQUIRED_ERR.into());
+        if enabled {
+            self.sys.check_tun_ready()?;
         }
         let prev = self.store.tun();
         let changed = self.store.set_tun(enabled)?;
@@ -370,12 +416,12 @@ impl Engine {
             return Ok(());
         }
         let tun = self.store.tun();
-        if tun && !self.sys.tun_authorized() {
-            return Err(TUN_SESSION_REQUIRED_ERR.into());
+        if tun {
+            self.sys.check_tun_ready()?;
         }
         let new_core = self.spawn_derived_core(tun, None).await?;
         self.apply_saved_node_selections(&new_core).await;
-        if self.system_proxy {
+        if self.sys.system_proxy_allowed() && self.system_proxy {
             if let Err(err) = self.sys.set_proxy(&self.data, Some(new_core.mixed_port)) {
                 let mut core = new_core;
                 core.stop();
@@ -389,8 +435,8 @@ impl Engine {
 
     async fn reload_running_core(&mut self) -> Result<(), String> {
         let tun = self.store.tun();
-        if tun && !self.sys.tun_authorized() {
-            return Err(TUN_SESSION_REQUIRED_ERR.into());
+        if tun {
+            self.sys.check_tun_ready()?;
         }
         if self.running_tun {
             // Stop existing TUN instance first so Wintun interface routes do not conflict.
@@ -428,13 +474,16 @@ impl Engine {
             let new_core = match launch(&binary, &derived, |c| sys.supervise(c)).await {
                 Ok(c) => c,
                 Err(err) => {
-                    if self.system_proxy && self.sys.set_proxy(&self.data, None).is_ok() {
+                    if self.sys.system_proxy_allowed()
+                        && self.system_proxy
+                        && self.sys.set_proxy(&self.data, None).is_ok()
+                    {
                         self.system_proxy = false;
                     }
                     return Err(err);
                 }
             };
-            if self.system_proxy {
+            if self.sys.system_proxy_allowed() && self.system_proxy {
                 if let Err(err) = self.sys.set_proxy(&self.data, Some(new_core.mixed_port)) {
                     let mut core = new_core;
                     core.stop();
@@ -449,7 +498,7 @@ impl Engine {
 
         // Blue-green reload: start replacement before stopping current core so failure keeps listener alive.
         let new_core = self.spawn_derived_core(tun, None).await?;
-        if self.system_proxy {
+        if self.sys.system_proxy_allowed() && self.system_proxy {
             if let Err(err) = self.sys.set_proxy(&self.data, Some(new_core.mixed_port)) {
                 let mut core = new_core;
                 core.stop();
@@ -510,15 +559,20 @@ impl Engine {
     }
 
     fn stop_core(&mut self) -> Result<(), String> {
-        let must_restore = self.system_proxy || self.sys.proxy_owned(&self.data).unwrap_or(false);
-        if must_restore {
-            if let Err(err) = self.sys.set_proxy(&self.data, None) {
-                // CRITICAL: Retain the running Mihomo listener so system proxy traffic does not blackhole.
-                self.system_proxy = self.sys.proxy_owned(&self.data).unwrap_or(true);
-                return Err(format!(
-                    "Failed to restore system proxy; keeping Mihomo listener running: {err}"
-                ));
+        if self.sys.system_proxy_allowed() {
+            let must_restore =
+                self.system_proxy || self.sys.proxy_owned(&self.data).unwrap_or(false);
+            if must_restore {
+                if let Err(err) = self.sys.set_proxy(&self.data, None) {
+                    // CRITICAL: Retain the running Mihomo listener so system proxy traffic does not blackhole.
+                    self.system_proxy = self.sys.proxy_owned(&self.data).unwrap_or(true);
+                    return Err(format!(
+                        "Failed to restore system proxy; keeping Mihomo listener running: {err}"
+                    ));
+                }
+                self.system_proxy = false;
             }
+        } else {
             self.system_proxy = false;
         }
         if let Some(mut core) = self.core.take() {
@@ -537,4 +591,178 @@ fn req_str<'a>(payload: &'a Value, field: &str) -> Result<&'a str, String> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("Missing required '{field}' field."))?;
     Ok(s)
+}
+
+#[cfg(test)]
+mod tun_session_isolation_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct TunGuardMock {
+        tun_authorized: bool,
+        system_proxy_allowed: bool,
+        normal_running: AtomicBool,
+        recover_calls: AtomicUsize,
+        set_proxy_calls: AtomicUsize,
+        proxy_owned_calls: AtomicUsize,
+    }
+
+    impl SystemOps for Arc<TunGuardMock> {
+        fn recover_proxy(&self, _data: &Path) -> Result<(), String> {
+            self.recover_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn set_proxy(&self, _data: &Path, _port: Option<u16>) -> Result<(), String> {
+            self.set_proxy_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn proxy_owned(&self, _data: &Path) -> Result<bool, String> {
+            self.proxy_owned_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(true)
+        }
+
+        fn tun_authorized(&self) -> bool {
+            self.tun_authorized
+        }
+
+        fn system_proxy_allowed(&self) -> bool {
+            self.system_proxy_allowed
+        }
+
+        fn check_tun_ready(&self) -> Result<(), String> {
+            if !self.tun_authorized {
+                return Err(TUN_SESSION_REQUIRED_ERR.into());
+            }
+            if self.normal_running.load(Ordering::SeqCst) {
+                return Err(
+                    "Cannot enable TUN mode while Nexora is still running in normal mode. Quit Nexora from the system tray first."
+                        .into(),
+                );
+            }
+            Ok(())
+        }
+
+        fn verify_tun_core(&self, _binary: &Path) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn expected_wintun_sha256(&self) -> Option<&'static str> {
+            None
+        }
+
+        fn supervise(&self, child: &Child) -> Result<ChildGuard, String> {
+            system::supervise(child)
+        }
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nexora-tun-iso-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn elevated_tun_session_never_acquires_or_touches_wininet_proxy() {
+        let data = temp_dir("no-proxy");
+        let res = temp_dir("no-proxy-res");
+        let mock = Arc::new(TunGuardMock {
+            tun_authorized: true,
+            system_proxy_allowed: false,
+            ..Default::default()
+        });
+
+        let mut engine = Engine::with_system(data.clone(), res.clone(), Box::new(mock.clone()))
+            .expect("create elevated tun engine");
+        assert_eq!(mock.recover_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(mock.proxy_owned_calls.load(Ordering::SeqCst), 0);
+
+        let status = engine.dispatch("status", json!({})).await.unwrap();
+        assert_eq!(status["systemProxy"], false);
+
+        let err = engine
+            .dispatch("setProxy", json!({ "enabled": true }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("System proxy is disabled"), "got: {err}");
+
+        let status = engine
+            .dispatch("setProxy", json!({ "enabled": false }))
+            .await
+            .unwrap();
+        assert_eq!(status["systemProxy"], false);
+
+        engine.dispatch("stop", json!({})).await.unwrap();
+        engine.shutdown().await.unwrap();
+
+        assert_eq!(mock.recover_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(mock.proxy_owned_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(mock.set_proxy_calls.load(Ordering::SeqCst), 0);
+
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&res);
+    }
+
+    #[tokio::test]
+    async fn tun_enable_and_start_fail_closed_while_normal_mode_is_running() {
+        let data = temp_dir("normal-blocks-tun");
+        let res = temp_dir("normal-blocks-tun-res");
+        let mock = Arc::new(TunGuardMock {
+            tun_authorized: true,
+            system_proxy_allowed: false,
+            normal_running: AtomicBool::new(true),
+            ..Default::default()
+        });
+
+        let mut engine = Engine::with_system(data.clone(), res.clone(), Box::new(mock.clone()))
+            .expect("create engine");
+        let err = engine
+            .dispatch("setTun", json!({ "enabled": true }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("normal mode") && err.contains("tray"), "got: {err}");
+        assert_eq!(engine.dispatch("status", json!({})).await.unwrap()["tun"], false);
+
+        // Enable while normal mode is stopped, then simulate normal mode running before start.
+        mock.normal_running.store(false, Ordering::SeqCst);
+        let st = engine
+            .dispatch("setTun", json!({ "enabled": true }))
+            .await
+            .unwrap();
+        assert_eq!(st["tun"], true);
+
+        mock.normal_running.store(true, Ordering::SeqCst);
+        let err = engine.dispatch("start", json!({})).await.unwrap_err();
+        assert!(err.contains("normal mode") && err.contains("tray"), "got: {err}");
+
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&res);
+    }
+
+    #[test]
+    fn live_system_ops_disables_wininet_for_tun_session_and_keeps_normal_flow() {
+        let data = temp_dir("live-ops");
+        let normal = LiveSystemOps::new(false);
+        assert!(normal.system_proxy_allowed());
+
+        let tun = LiveSystemOps::new(true);
+        assert!(!tun.system_proxy_allowed());
+        assert!(tun.recover_proxy(&data).is_ok());
+        assert_eq!(tun.proxy_owned(&data).unwrap(), false);
+        let err = tun.set_proxy(&data, Some(17890)).unwrap_err();
+        assert!(err.contains("System proxy is disabled"), "got: {err}");
+        assert!(
+            !data.join("system-proxy-recovery.json").exists(),
+            "elevated TUN session must not write a WinINet recovery journal"
+        );
+
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }
