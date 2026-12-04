@@ -191,6 +191,12 @@ fn validate_clean_absolute(path: &Path, label: &str) -> Result<(), String> {
                     path.display()
                 ));
             }
+            Component::Normal(seg) if seg == "." || seg == ".." => {
+                return Err(format!(
+                    "{label} must not contain relative segments: {}",
+                    path.display()
+                ));
+            }
             Component::Normal(_) => has_normal = true,
             _ => {}
         }
@@ -532,11 +538,32 @@ mod tests {
         let rel_err = resolve_protected_paths_in(Path::new("Program Files"), &exe).unwrap_err();
         assert!(rel_err.contains("absolute path"), "got: {rel_err}");
 
-        let dotdot_exe = pf
-            .join(INSTALL_DIR_NAME)
-            .join("runtime")
-            .join("..")
-            .join("Nexora.exe");
+        let runtime_dir = pf.join(INSTALL_DIR_NAME).join("runtime");
+        #[cfg(windows)]
+        let mut raw_dotdot: std::ffi::OsString = {
+            use std::os::windows::ffi::{OsStrExt, OsStringExt};
+            let wide: Vec<u16> = runtime_dir.as_os_str().encode_wide().collect();
+            let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+            if wide.starts_with(&verbatim) {
+                std::ffi::OsString::from_wide(&wide[verbatim.len()..])
+            } else {
+                runtime_dir.as_os_str().to_os_string()
+            }
+        };
+        #[cfg(not(windows))]
+        let mut raw_dotdot = runtime_dir.as_os_str().to_os_string();
+        raw_dotdot.push(std::path::MAIN_SEPARATOR_STR);
+        raw_dotdot.push("..");
+        raw_dotdot.push(std::path::MAIN_SEPARATOR_STR);
+        raw_dotdot.push("Nexora.exe");
+        let dotdot_exe = PathBuf::from(raw_dotdot);
+        assert!(
+            dotdot_exe
+                .components()
+                .any(|comp| matches!(comp, Component::ParentDir)),
+            "expected ParentDir component in {}",
+            dotdot_exe.display()
+        );
         let dotdot_err = resolve_protected_paths_in(&pf, &dotdot_exe).unwrap_err();
         assert!(
             dotdot_err.contains("relative segments"),
