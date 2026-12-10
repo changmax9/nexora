@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
   "announcement": {
-    "id": "20261203-nexora-1.2.0",
+    "id": "20261210-nexora-1.2.2",
     "kind": "update",
-    "title": "Nexora 1.2.0 现已发布",
-    "body": "• 打开「连接 → 按应用」，可以看每个应用正在访问哪些域名，以及活跃连接的上传和下载量。\n• 在「诊断」中检测网址后，展开「为什么走这条线路？」即可查看本次请求的最终主机、命中规则和已确认的出站链路。\n• 长公告现在从首行开始显示，滚动条旁也为正文留出了空间。\n\n前往「设置 → 关于 → 检查更新」升级。",
-    "publishedAt": "2026-12-03T04:57:08Z",
+    "title": "Nexora 1.2.2 现已发布",
+    "body": "• Trojan 节点现在默认验证服务器证书；如原节点依赖跳过校验，请向服务商获取正确的服务器名称与证书，或切换至已验证节点。\n• 普通代理与 TUN 模式统一限制订阅可开启的入站监听，控制器改由 Nexora 生成随机密钥，运行配置与订阅文件使用私有权限。\n• 内置 Mihomo 内核已使用更新的网络与压缩依赖重建；「配置」页现支持单独或批量更新订阅，并在启动失败时尝试恢复原配置。\n\n前往「设置 → 关于 → 检查更新」升级。",
+    "publishedAt": "2026-12-10T11:01:30Z",
     "displayPolicy": "once",
     "badge": "版本更新",
     "actionTitle": "查看更新说明",
-    "actionURL": "https://github.com/changmax9/nexora/releases/tag/v1.2.0",
+    "actionURL": "https://github.com/changmax9/nexora/releases/tag/v1.2.2",
     "localizations": {
       "en": {
-        "title": "Nexora 1.2.0 is now available",
-        "body": "• Open Connections → By app to see which domains each app is contacting and how much its active connections have uploaded and downloaded.\n• After comparing a website in Diagnostics, expand “Why this route?” to see the final host, matched rule and confirmed outbound chain for the request.\n• Long announcements open at the first line, with room for the scroll bar beside the text.\n\nTo upgrade, open Settings → About → Check for Updates.",
+        "title": "Nexora 1.2.2 is now available",
+        "body": "• Trojan connections now verify the server identity. If a node relied on skipping certificate checks, ask your provider for the correct server name and certificate, or switch to a verified node.\n• Both ordinary proxy and TUN modes restrict inbound listeners from subscriptions, use Nexora-generated controller credentials, and store runtime and subscription files with private permissions.\n• The bundled Mihomo core has been rebuilt with updated networking and compression dependencies, and Profiles now supports single or batch subscription refreshes with rollback on failed starts.\n\nTo upgrade, open Settings → About → Check for Updates.",
         "badge": "Release Notice",
         "actionTitle": "Release Notes"
       }
