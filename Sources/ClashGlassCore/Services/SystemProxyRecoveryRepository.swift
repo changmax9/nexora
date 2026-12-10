@@ -56,8 +56,10 @@ struct SystemProxyRecoveryRepository: Sendable {
     }
 
     func save(_ state: SystemProxyRecoveryState) throws {
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        try JSONEncoder().encode(state).write(to: fileURL, options: .atomic)
+        try PrivateFileStorage.writePrivateData(
+            try JSONEncoder().encode(state),
+            to: fileURL
+        )
     }
 
     func clear() throws {

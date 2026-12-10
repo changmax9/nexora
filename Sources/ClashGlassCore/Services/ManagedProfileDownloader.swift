@@ -6,6 +6,7 @@ public enum ManagedProfileDownloadError: Error, Equatable, LocalizedError {
     case invalidResponse
     case httpStatus(Int)
     case emptyResponse
+    case payloadTooLarge
     case notConfiguration
 
     public var errorDescription: String? {
@@ -22,6 +23,8 @@ public enum ManagedProfileDownloadError: Error, Equatable, LocalizedError {
             String(format: language.text(.profileDownloadHTTPErrorFormat), status)
         case .emptyResponse:
             language.text(.profileDownloadEmpty)
+        case .payloadTooLarge:
+            language.text(.profileDownloadTooLarge)
         case .notConfiguration:
             language.text(.profileDownloadNotConfiguration)
         }
@@ -35,6 +38,8 @@ public struct ManagedProfileDownload: Sendable {
 }
 
 public struct ManagedProfileDownloader: Sendable {
+    public static let maximumPayloadBytes = 8 * 1024 * 1024
+    private static let maximumExpandedNodes = 1_000_000
     private let session: URLSession
 
     public init(session: URLSession = .shared) {
@@ -85,9 +90,24 @@ public struct ManagedProfileDownloader: Sendable {
 
     public func download(from sourceURL: URL) async throws -> ManagedProfileDownload {
         let request = try Self.subscriptionRequest(for: sourceURL)
-        let (data, rawResponse) = try await session.data(for: request)
+        let (bytes, rawResponse) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
         try Task.checkCancellation()
         let response = try Self.checkedResponse(rawResponse)
+        if response.expectedContentLength > Int64(Self.maximumPayloadBytes) {
+            throw ManagedProfileDownloadError.payloadTooLarge
+        }
+        var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(min(Int(response.expectedContentLength), Self.maximumPayloadBytes))
+        }
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            guard data.count < Self.maximumPayloadBytes else {
+                throw ManagedProfileDownloadError.payloadTooLarge
+            }
+            data.append(byte)
+        }
         guard !data.isEmpty else {
             throw ManagedProfileDownloadError.emptyResponse
         }
@@ -100,8 +120,10 @@ public struct ManagedProfileDownloader: Sendable {
             "mode", "external-controller",
         ]
         guard let yaml = String(data: data, encoding: .utf8),
-              let document = try? Yams.load(yaml: yaml) as? [String: Any],
-              !configurationKeys.isDisjoint(with: document.keys) else {
+              let root = try? Yams.compose(yaml: yaml),
+              root.mapping != nil,
+              Self.withinExpansionBudget(root),
+              configurationKeys.contains(where: { MihomoYAMLValue.value($0, in: root) != nil }) else {
             throw ManagedProfileDownloadError.notConfiguration
         }
 
@@ -112,6 +134,44 @@ public struct ManagedProfileDownloader: Sendable {
                 subscriptionUserInfo: response.value(forHTTPHeaderField: "Subscription-Userinfo")
             )
         )
+    }
+
+    private static func withinExpansionBudget(_ node: Node) -> Bool {
+        var nodeBudget = maximumExpandedNodes
+        var byteBudget = maximumPayloadBytes
+        return consumeBudget(node, depth: 0, nodeBudget: &nodeBudget, byteBudget: &byteBudget)
+    }
+
+    private static func consumeBudget(
+        _ node: Node,
+        depth: Int,
+        nodeBudget: inout Int,
+        byteBudget: inout Int
+    ) -> Bool {
+        nodeBudget -= 1
+        guard depth < 64, nodeBudget >= 0, byteBudget >= 0 else { return false }
+        switch node {
+        case let .scalar(scalar):
+            byteBudget -= scalar.string.utf8.count
+            return byteBudget >= 0
+        case let .sequence(sequence):
+            for child in sequence {
+                if !consumeBudget(child, depth: depth + 1, nodeBudget: &nodeBudget, byteBudget: &byteBudget) {
+                    return false
+                }
+            }
+            return true
+        case let .mapping(mapping):
+            for (key, value) in mapping {
+                if !consumeBudget(key, depth: depth + 1, nodeBudget: &nodeBudget, byteBudget: &byteBudget)
+                    || !consumeBudget(value, depth: depth + 1, nodeBudget: &nodeBudget, byteBudget: &byteBudget) {
+                    return false
+                }
+            }
+            return true
+        case .alias:
+            return false
+        }
     }
 
     static func profileName(response: HTTPURLResponse, url: URL) -> String {

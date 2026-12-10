@@ -122,3 +122,68 @@ private final class RateLimitedIdentityProtocol: URLProtocol, @unchecked Sendabl
     }
     override func stopLoading() {}
 }
+
+@Test func networkIdentityServiceFallsBackToSecondaryProviderOnRateLimit() async throws {
+    #expect(
+        NetworkIdentityService.lookupURL(
+            for: URL(string: "https://ipwho.is/")!,
+            ipv4: "198.51.100.8"
+        ).absoluteString == "https://ipwho.is/198.51.100.8"
+    )
+    #expect(
+        NetworkIdentityService.lookupURL(
+            for: URL(string: "https://get.geojs.io/v1/ip/geo.json")!,
+            ipv4: "198.51.100.8"
+        ).absoluteString == "https://get.geojs.io/v1/ip/geo/198.51.100.8.json"
+    )
+    FallbackIdentityProtocol.requestedHosts.withLock { $0.removeAll() }
+    var service = NetworkIdentityService(
+        endpoint: URL(string: "https://primary.invalid/")!,
+        fallbackEndpoints: [URL(string: "https://fallback.invalid/geoip")!],
+        ipv4Endpoint: URL(string: "https://ipv4.invalid/")!,
+        directFetcher: DirectNetworkIdentityFetcher(executableURL: URL(fileURLWithPath: "/usr/bin/false")),
+        systemTunnelDetector: { false }
+    )
+    service.proxySessionConfiguration = {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FallbackIdentityProtocol.self]
+        return config
+    }
+
+    let identity = try await service.fetchViaProxy(host: "127.0.0.1", port: 7890)
+    #expect(identity == NetworkIdentity(ip: "198.51.100.8", countryCode: "US", countryName: "United States"))
+    #expect(FallbackIdentityProtocol.requestedHosts.withLock { $0 } == [
+        "ipv4.invalid", "primary.invalid", "fallback.invalid"
+    ])
+}
+
+private final class FallbackIdentityProtocol: URLProtocol, @unchecked Sendable {
+    static let requestedHosts = Mutex<[String]>([])
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let host = request.url?.host ?? ""
+        Self.requestedHosts.withLock { $0.append(host) }
+        let status: Int
+        let body: String
+        switch host {
+        case "ipv4.invalid":
+            status = 200
+            body = #"{"ip":"198.51.100.8"}"#
+        case "primary.invalid":
+            status = 429
+            body = #"{"success":false,"message":"rate limited"}"#
+        default:
+            status = 200
+            body = #"{"ip":"198.51.100.8","country_code":"US","country":"United States"}"#
+        }
+        client?.urlProtocol(
+            self,
+            didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!,
+            cacheStoragePolicy: .notAllowed
+        )
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

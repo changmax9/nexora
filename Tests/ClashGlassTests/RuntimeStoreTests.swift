@@ -88,7 +88,7 @@ import Yams
     #expect(source.contains("tcp-concurrent: false"))
     #expect(runtime.contains("mixed-port: 7891"))
     #expect(runtime.contains("external-controller: '127.0.0.1:9091'"))
-    #expect(runtime.contains("unified-delay: true"))
+    #expect(runtime.contains("unified-delay: false"))
     #expect(runtime.contains("tcp-concurrent: true"))
     #expect(runtime.contains("listen: '127.0.0.1:5335'"))
     #expect(prepared.mixedPort == 7891)
@@ -527,7 +527,7 @@ import Yams
     let runtime = try String(contentsOf: prepared.configURL, encoding: .utf8)
 
     #expect(runtime.contains("rules:\n  # Nexora routing overrides"))
-    #expect(runtime.contains("unified-delay: true"))
+    #expect(runtime.contains("unified-delay: false"))
     #expect(runtime.contains("tcp-concurrent: true"))
 }
 

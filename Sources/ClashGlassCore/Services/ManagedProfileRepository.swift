@@ -91,9 +91,10 @@ public struct ManagedProfileRepository: Sendable {
         let destinationDirectory = profilesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
         let destinationURL = destinationDirectory.appendingPathComponent("config.yaml")
 
-        try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+        try PrivateFileStorage.ensurePrivateDirectory(at: stagingDirectory)
         do {
             try FileManager.default.copyItem(at: sourceURL, to: stagedURL)
+            PrivateFileStorage.restrictPermissions(ofFileAt: stagedURL)
             switch await validate(stagedURL) {
             case .success:
                 break
@@ -107,8 +108,10 @@ public struct ManagedProfileRepository: Sendable {
             let usage = trafficUsage ?? (try? String(contentsOf: stagedURL, encoding: .utf8))
                 .flatMap { ProfileTrafficMetadata.usage(in: $0, updatedAt: importedAt) }
 
-            try FileManager.default.createDirectory(at: profilesDirectory, withIntermediateDirectories: true)
+            try PrivateFileStorage.ensurePrivateDirectory(at: profilesDirectory)
             try FileManager.default.moveItem(at: stagingDirectory, to: destinationDirectory)
+            try? PrivateFileStorage.ensurePrivateDirectory(at: destinationDirectory)
+            PrivateFileStorage.restrictPermissions(ofFileAt: destinationURL)
 
             let profile = ManagedProfile(
                 id: id,
@@ -127,6 +130,32 @@ public struct ManagedProfileRepository: Sendable {
         } catch {
             try? FileManager.default.removeItem(at: stagingDirectory)
             try? FileManager.default.removeItem(at: destinationDirectory)
+            throw error
+        }
+    }
+
+    /// Commit the validated download at the existing Finder URL, preserving the profile identity.
+    func saveSubscriptionUpdate(
+        _ id: ManagedProfile.ID, data: Data, configurationChanged: Bool, trafficUsage: ProfileTrafficUsage?
+    ) throws {
+        let original = try loadRegistry()
+        guard let index = original.profiles.firstIndex(where: { $0.id == id }) else {
+            throw ManagedProfileError.profileNotFound
+        }
+        let profile = original.profiles[index]
+        let newUsage = trafficUsage ?? String(data: data, encoding: .utf8)
+            .flatMap { ProfileTrafficMetadata.usage(in: $0, updatedAt: Date()) }
+        let metadataChanged = newUsage != nil && newUsage != profile.trafficUsage
+        if metadataChanged {
+            var registry = original
+            registry.profiles[index].trafficUsage = newUsage
+            try saveRegistry(registry)
+        }
+        guard configurationChanged else { return }
+        do {
+            try PrivateFileStorage.writePrivateData(data, to: profile.managedConfigURL)
+        } catch {
+            if metadataChanged { try saveRegistry(original) }
             throw error
         }
     }
@@ -200,11 +229,7 @@ public struct ManagedProfileRepository: Sendable {
             throw ManagedProfileError.profileNotFound
         }
         let data = try Data(contentsOf: profile.managedConfigURL)
-        try FileManager.default.createDirectory(
-            at: runtimeConfigURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: runtimeConfigURL, options: .atomic)
+        try PrivateFileStorage.writePrivateData(data, to: runtimeConfigURL)
         return runtimeConfigURL
     }
 
@@ -216,8 +241,10 @@ public struct ManagedProfileRepository: Sendable {
     }
 
     private func saveRegistry(_ registry: Registry) throws {
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        try JSONEncoder.managedProfiles.encode(registry).write(to: registryURL, options: .atomic)
+        try PrivateFileStorage.writePrivateData(
+            try JSONEncoder.managedProfiles.encode(registry),
+            to: registryURL
+        )
     }
 }
 

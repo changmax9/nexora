@@ -20,6 +20,7 @@ TUN state through Mihomo's controller API.
 - Native macOS interface with responsive Liquid Glass controls
 - Direct Mihomo process lifecycle and controller API integration
 - Local YAML profile import, validation, selection, rename, and removal
+- In-place updates for individual subscriptions or all saved subscriptions
 - Rule, Global, and Direct outbound modes
 - Per-profile routing overrides
 - Proxy latency testing and live traffic charts
@@ -46,8 +47,7 @@ Download the current Mihomo core and Geo data:
 ./script/bootstrap.sh
 ```
 
-The bootstrap pins Mihomo v1.19.34 and checks the official release asset's
-SHA-256 before replacing the local core. To use a different release, set both
+The bootstrap builds the Nexora security revision of Mihomo v1.19.34 from a pinned upstream commit, a checked-in patch and Go 1.27.5. Install Go with toolchain download support before building. To use a different release, set both
 `MIHOMO_VERSION` and `MIHOMO_SHA256` to that release's tag and asset digest.
 
 Build and launch the app:
@@ -74,7 +74,7 @@ Build the community DMG locally with an Apple signing identity. This keeps the
 app, Mihomo, and the TUN helper signed by the same team:
 
 ```bash
-CODE_SIGN_IDENTITY="Apple Development: ..." ./script/package_release.sh 1.2.0 --community
+CODE_SIGN_IDENTITY="Apple Development: ..." ./script/package_release.sh 1.2.2 --community
 ```
 
 Stage that exact DMG and a source archive in a draft GitHub Release at a tag

@@ -109,6 +109,19 @@ struct GlassPalette {
             : Color(red: 0.08, green: 0.46, blue: 0.29)
     }
 
+    func latencyColor(for latency: Int?) -> Color {
+        switch ProxyLatencyTier(latencyMilliseconds: latency) {
+        case .fast:
+            green
+        case .moderate:
+            .orange
+        case .slow:
+            .red
+        case nil:
+            tertiaryText
+        }
+    }
+
     var shadow: Color {
         colorScheme == .dark
             ? Color.clear

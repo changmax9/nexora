@@ -64,6 +64,7 @@ import Testing
     let configs = try builder.urlRequest(for: .configs)
     let update = try builder.urlRequest(for: .updateConfigs(mode: .global, tunEnabled: true))
     let closeAll = try builder.urlRequest(for: .closeAllConnections)
+    let restart = try builder.urlRequest(for: .restartCore)
 
     #expect(version.url?.absoluteString == "http://127.0.0.1:9090/version")
     #expect(configs.url?.absoluteString == "http://127.0.0.1:9090/configs")
@@ -71,6 +72,9 @@ import Testing
     #expect(update.httpMethod == "PATCH")
     #expect(closeAll.url?.absoluteString == "http://127.0.0.1:9090/connections")
     #expect(closeAll.httpMethod == "DELETE")
+    #expect(restart.url?.absoluteString == "http://127.0.0.1:9090/restart")
+    #expect(restart.httpMethod == "POST")
+    #expect(restart.httpBody == Data("{}".utf8))
 
     let body = try #require(update.httpBody)
     let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
@@ -1020,4 +1024,135 @@ private final class RecordingURLProtocol: URLProtocol, @unchecked Sendable {
         ["-setsecurewebproxy", "Wi-Fi", "127.0.0.1", "7890"],
         ["-setsocksfirewallproxy", "Wi-Fi", "127.0.0.1", "7891"],
     ])
+}
+
+@Test func mihomoAPIRequestBuildsReloadConfigEndpoint() throws {
+    let request = try MihomoAPIRequest(baseURL: URL(string: "http://127.0.0.1:9090")!)
+        .urlRequest(for: .reloadConfig(path: "/tmp/runtime/config.yaml", force: true))
+
+    #expect(request.url?.absoluteString == "http://127.0.0.1:9090/configs?force=true")
+    #expect(request.httpMethod == "PUT")
+    #expect(String(data: request.httpBody ?? Data(), encoding: .utf8) == #"{"path":"/tmp/runtime/config.yaml"}"#)
+}
+
+@Test func runtimeConfigurationPreparerSkipsUnchangedGeoDataAndRespectsUnifiedDelayPreference() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("geo-skip-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sourceURL = directory.appendingPathComponent("source.yaml")
+    let runtimeURL = directory.appendingPathComponent("Runtime", isDirectory: true)
+    let geoDataURL = directory.appendingPathComponent("GeoData", isDirectory: true)
+    try FileManager.default.createDirectory(at: geoDataURL, withIntermediateDirectories: true)
+    try "mixed-port: 7890\nexternal-controller: 127.0.0.1:9090\nproxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n"
+        .write(to: sourceURL, atomically: true, encoding: .utf8)
+    let sourceGeoIP = geoDataURL.appendingPathComponent("geoip.dat")
+    let sourceGeoSite = geoDataURL.appendingPathComponent("geosite.dat")
+    try Data("geoip-v1".utf8).write(to: sourceGeoIP)
+    try Data("geosite-v1".utf8).write(to: sourceGeoSite)
+
+    let preparer = RuntimeConfigurationPreparer(
+        geoDataSourceURL: geoDataURL,
+        portAllocator: RuntimePortAllocator(
+            isTCPPortAvailable: { _, _ in true },
+            isUDPPortAvailable: { _, _ in true }
+        )
+    )
+
+    let first = try preparer.prepare(
+        sourceURL: sourceURL,
+        runtimeDirectoryURL: runtimeURL,
+        unifiedDelay: true
+    )
+    let firstYAML = try String(contentsOf: first.configURL, encoding: .utf8)
+    #expect(firstYAML.contains("unified-delay: true"))
+
+    let destGeoIP = runtimeURL.appendingPathComponent("geoip.dat")
+    let firstInode = try #require(
+        (try FileManager.default.attributesOfItem(atPath: destGeoIP.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+    )
+
+    // Second prepare with identical GeoData must preserve the existing destination inode.
+    _ = try preparer.prepare(sourceURL: sourceURL, runtimeDirectoryURL: runtimeURL)
+    let secondInode = try #require(
+        (try FileManager.default.attributesOfItem(atPath: destGeoIP.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+    )
+    #expect(secondInode == firstInode)
+
+    // Changing the source GeoData must overwrite the destination.
+    try Data("geoip-version-two".utf8).write(to: sourceGeoIP)
+    _ = try preparer.prepare(sourceURL: sourceURL, runtimeDirectoryURL: runtimeURL)
+    #expect(try String(contentsOf: destGeoIP, encoding: .utf8) == "geoip-version-two")
+}
+
+@Test func proxyConnectionClosePlanPreservesDirectAndUnrelatedConnections() {
+    let direct = ConnectionEntry(
+        remoteID: "c-direct", host: "bilibili.com:443", rule: "GEOSITE,cn",
+        chain: "DIRECT", traffic: .zero
+    )
+    let proxyA = ConnectionEntry(
+        remoteID: "c-proxy-a", host: "google.com:443", rule: "MATCH",
+        chain: "节点选择 / Los Angeles Hysteria2", traffic: .zero
+    )
+    let otherGroup = ConnectionEntry(
+        remoteID: "c-other", host: "openai.com:443", rule: "DOMAIN-SUFFIX,openai.com",
+        chain: "AI / US Node", traffic: .zero
+    )
+
+    #expect(ProxyConnectionClosePlan.plan(entries: [], targetGroups: ["节点选择"]) == .closeAll)
+    #expect(ProxyConnectionClosePlan.plan(entries: [direct], targetGroups: ["节点选择"]) == .none)
+    #expect(
+        ProxyConnectionClosePlan.plan(entries: [direct, proxyA, otherGroup], targetGroups: ["节点选择"])
+            == .closeSpecific(["c-proxy-a"])
+    )
+    #expect(
+        ProxyConnectionClosePlan.plan(entries: [direct, proxyA, otherGroup], targetGroups: ["GLOBAL"])
+            == .closeSpecific(["c-proxy-a", "c-other"])
+    )
+    #expect(ProxyConnectionClosePlan.plan(entries: [proxyA], targetGroups: ["节点选择"]) == .closeAll)
+}
+
+@MainActor
+@Test func appStoreAdoptsNewerTimestampedMihomoHealthcheckDelayOverStaleCache() throws {
+    let store = AppStore()
+    let older = try Date.ISO8601FormatStyle().parse("2026-12-09T10:00:00Z")
+    store.proxyGroups = [
+        ProxyGroup(
+            name: "节点选择",
+            policy: "Selector",
+            kind: .selector,
+            nodes: [
+                ProxyNode(name: "Los Angeles Hysteria2", region: "US", latency: 920, latencyMeasuredAt: older, isSelected: true),
+            ]
+        )
+    ]
+    let fresherJSON = Data(#"""
+    {
+      "proxies": {
+        "节点选择": {"type": "Selector", "now": "Los Angeles Hysteria2", "all": ["Los Angeles Hysteria2"]},
+        "Los Angeles Hysteria2": {"type": "Hysteria2", "history": [{"time": "2026-12-09T11:24:50.373686Z", "delay": 194}]}
+      }
+    }
+    """#.utf8)
+
+    store.applyProxyResponse(fresherJSON)
+    #expect(store.proxyGroups.first?.nodes.first?.latency == 194)
+
+    let olderJSON = Data(#"""
+    {
+      "proxies": {
+        "节点选择": {"type": "Selector", "now": "Los Angeles Hysteria2", "all": ["Los Angeles Hysteria2"]},
+        "Los Angeles Hysteria2": {"type": "Hysteria2", "history": [{"time": "2026-12-09T10:05:00Z", "delay": 777}]}
+      }
+    }
+    """#.utf8)
+
+    store.applyProxyResponse(olderJSON)
+    #expect(store.proxyGroups.first?.nodes.first?.latency == 194)
+}
+
+@Test func closeConnectionEncodesSlashesAndTraversalSegments() throws {
+    let request = try MihomoAPIRequest(baseURL: URL(string: "http://127.0.0.1:9090")!)
+        .urlRequest(for: .closeConnection(id: "../all"))
+    #expect(request.httpMethod == "DELETE")
+    #expect(request.url?.absoluteString == "http://127.0.0.1:9090/connections/..%2Fall")
 }

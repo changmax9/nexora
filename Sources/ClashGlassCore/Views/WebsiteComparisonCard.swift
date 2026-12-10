@@ -39,10 +39,30 @@ struct WebsiteComparisonCard: View {
                 }
                 if let result = comparison.result, !comparison.isStale, result.context.proxy != nil,
                    let probe = result.results.first(where: { $0.route == .nexora }) {
-                    DisclosureGroup(store.text(.websiteWhyRoute), isExpanded: $showsRoute) {
-                        routeDetails(probe.routeEvidence, mode: result.context.mode)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            showsRoute.toggle()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 14, height: 14)
+                                    .rotationEffect(.degrees(showsRoute ? 0 : -90))
+                                Text(store.text(.websiteWhyRoute))
+                                Spacer()
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .accessibilityHint(store.text(showsRoute ? .collapse : .expand))
+
+                        if showsRoute {
+                            routeDetails(probe.routeEvidence, mode: result.context.mode)
+                        }
                     }
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
                 }
                 if comparison.isStale {
                     Label(store.text(.websiteStaleHint), systemImage: "arrow.clockwise.circle")
@@ -116,7 +136,9 @@ struct WebsiteComparisonCard: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(result.copyText(language: store.language), forType: .string)
             } label: {
-                Image(systemName: "doc.on.doc").frame(width: 28, height: 28)
+                Image(systemName: "doc.on.doc")
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(store.text(.websiteCopyResults))

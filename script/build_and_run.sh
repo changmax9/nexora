@@ -16,7 +16,7 @@ MACOS_SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 APP_NAME="Nexora"
 BUNDLE_ID="com.maxchang.Nexora"
 MIN_SYSTEM_VERSION="15.0"
-APP_VERSION="${APP_VERSION:-1.2.0}"
+APP_VERSION="${APP_VERSION:-1.2.2}"
 if [[ ! "$APP_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   echo "error: APP_VERSION must have the form 1.2.3" >&2
   exit 2
@@ -102,9 +102,11 @@ else
 fi
 if [[ -d "$GEO_DATA_SOURCE" ]]; then
   mkdir -p "$GEO_DATA_DESTINATION"
-  while IFS= read -r asset; do
-    cp "$asset" "$GEO_DATA_DESTINATION/"
-  done < <(find "$GEO_DATA_SOURCE" -maxdepth 1 -type f -print)
+  for asset in geoip.dat geoip.metadb geosite.dat ASN.mmdb; do
+    if [[ -f "$GEO_DATA_SOURCE/$asset" && ! -L "$GEO_DATA_SOURCE/$asset" ]]; then
+      cp "$GEO_DATA_SOURCE/$asset" "$GEO_DATA_DESTINATION/"
+    fi
+  done
 fi
 ICON_BUILD_DIR="$(mktemp -d "$DIST_DIR/icon-build.XXXXXX")"
 xcrun actool \
@@ -183,12 +185,30 @@ python3 "$ROOT_DIR/script/extract_app_intents.py" \
   --resources "$APP_RESOURCES" \
   --info-plist "$INFO_PLIST" \
   --sdk "$MACOS_SDK_PATH"
-/usr/bin/codesign --force --sign "$CODE_SIGN_IDENTITY" --identifier com.maxchang.Nexora.TUNHelper "$APP_MACOS/NexoraTUNHelper"
-if [[ -x "$APP_RESOURCES/mihomo" ]]; then
-  /usr/bin/codesign --force --sign "$CODE_SIGN_IDENTITY" --identifier com.maxchang.Nexora.mihomo "$APP_RESOURCES/mihomo"
+if [[ "$CODE_SIGN_IDENTITY" != "-" ]]; then
+  SPARKLE_VERSIONS_B="$APP_FRAMEWORKS/Sparkle.framework/Versions/B"
+  for sparkle_component in \
+    "$SPARKLE_VERSIONS_B/XPCServices/Installer.xpc" \
+    "$SPARKLE_VERSIONS_B/XPCServices/Downloader.xpc" \
+    "$SPARKLE_VERSIONS_B/Autoupdate" \
+    "$SPARKLE_VERSIONS_B/Updater.app" \
+    "$APP_FRAMEWORKS/Sparkle.framework"; do
+    /usr/bin/codesign --force --options runtime --sign "$CODE_SIGN_IDENTITY" "$sparkle_component"
+  done
+  /usr/bin/codesign --force --options runtime --sign "$CODE_SIGN_IDENTITY" --identifier com.maxchang.Nexora.TUNHelper "$APP_MACOS/NexoraTUNHelper"
+  if [[ -x "$APP_RESOURCES/mihomo" ]]; then
+    /usr/bin/codesign --force --options runtime --sign "$CODE_SIGN_IDENTITY" --identifier com.maxchang.Nexora.mihomo "$APP_RESOURCES/mihomo"
+  fi
+  # Sign the enclosing app last without rewriting the helper's pinned identifier.
+  /usr/bin/codesign --force --options runtime --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE"
+else
+  /usr/bin/codesign --force --sign "$CODE_SIGN_IDENTITY" --identifier com.maxchang.Nexora.TUNHelper "$APP_MACOS/NexoraTUNHelper"
+  if [[ -x "$APP_RESOURCES/mihomo" ]]; then
+    /usr/bin/codesign --force --sign "$CODE_SIGN_IDENTITY" --identifier com.maxchang.Nexora.mihomo "$APP_RESOURCES/mihomo"
+  fi
+  # Sign the enclosing app last without rewriting the helper's pinned identifier.
+  /usr/bin/codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE"
 fi
-# Sign the enclosing app last without rewriting the helper's pinned identifier.
-/usr/bin/codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE"
 
 open_app() {
   /usr/bin/open -n "$APP_BUNDLE"

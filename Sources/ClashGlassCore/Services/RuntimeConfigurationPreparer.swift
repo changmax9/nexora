@@ -10,28 +10,56 @@ public struct PreparedRuntimeConfiguration: Equatable, Sendable {
     public let controllerURL: URL
     public let controllerSecret: String?
     public let dnsListenPort: Int?
+    public let privilegedConfigurationData: Data?
+
+    public init(
+        configURL: URL,
+        runtimeDirectoryURL: URL,
+        mixedPort: Int,
+        controllerURL: URL,
+        controllerSecret: String?,
+        dnsListenPort: Int?,
+        privilegedConfigurationData: Data? = nil
+    ) {
+        self.configURL = configURL
+        self.runtimeDirectoryURL = runtimeDirectoryURL
+        self.mixedPort = mixedPort
+        self.controllerURL = controllerURL
+        self.controllerSecret = controllerSecret
+        self.dnsListenPort = dnsListenPort
+        self.privilegedConfigurationData = privilegedConfigurationData
+    }
 }
 
 public struct RuntimePortAllocator: Sendable {
     private let isTCPPortAvailable: @Sendable (String, Int) -> Bool
     private let isUDPPortAvailable: @Sendable (String, Int) -> Bool
+    private let canReusePrivilegedTCPPort: @Sendable (String, Int) -> Bool
 
     public init() {
         isTCPPortAvailable = Self.canBindTCP
         isUDPPortAvailable = Self.canBindUDP
+        canReusePrivilegedTCPPort = Self.hasNoActiveTCPListener
     }
 
     public init(
         isTCPPortAvailable: @escaping @Sendable (String, Int) -> Bool,
-        isUDPPortAvailable: @escaping @Sendable (String, Int) -> Bool
+        isUDPPortAvailable: @escaping @Sendable (String, Int) -> Bool,
+        canReusePrivilegedTCPPort: @escaping @Sendable (String, Int) -> Bool = { _, _ in false }
     ) {
         self.isTCPPortAvailable = isTCPPortAvailable
         self.isUDPPortAvailable = isUDPPortAvailable
+        self.canReusePrivilegedTCPPort = canReusePrivilegedTCPPort
     }
 
-    public func availableTCPPort(host: String, preferredPort: Int, excluding: Set<Int> = []) throws -> Int {
+    public func availableTCPPort(
+        host: String,
+        preferredPort: Int,
+        excluding: Set<Int> = [],
+        privileged: Bool = false
+    ) throws -> Int {
         try availablePort(host: host, preferredPort: preferredPort, excluding: excluding) { host, port in
-            isTCPPortAvailable(host, port)
+            isTCPPortAvailable(host, port) || (privileged && canReusePrivilegedTCPPort(host, port))
         }
     }
 
@@ -58,26 +86,52 @@ public struct RuntimePortAllocator: Sendable {
     }
 
     private static func canBindTCP(host: String, port: Int) -> Bool {
-        canBind(host: host, port: port, socketType: SOCK_STREAM)
+        let bindHost = normalizedBindHost(host)
+        guard canBind(host: bindHost, port: port, socketType: SOCK_STREAM, reuseAddress: true) else {
+            return false
+        }
+        // On macOS/BSD, SO_REUSEADDR lets a specific loopback bind succeed alongside
+        // an active wildcard listener (0.0.0.0 or dual-stack [::]). Check 0.0.0.0 too
+        // so TIME_WAIT sockets can be reused without colliding with wildcard listeners.
+        if bindHost != "0.0.0.0" {
+            return canBind(host: "0.0.0.0", port: port, socketType: SOCK_STREAM, reuseAddress: true)
+        }
+        return true
     }
 
     private static func canBindUDP(host: String, port: Int) -> Bool {
-        canBind(host: host, port: port, socketType: SOCK_DGRAM)
+        canBind(host: normalizedBindHost(host), port: port, socketType: SOCK_DGRAM, reuseAddress: false)
     }
 
-    private static func canBind(host: String, port: Int, socketType: Int32) -> Bool {
+    private static func normalizedBindHost(_ host: String) -> String {
+        host == "localhost" ? "127.0.0.1" : host
+    }
+
+    private static func canBind(host: String, port: Int, socketType: Int32, reuseAddress: Bool) -> Bool {
         let descriptor = socket(AF_INET, socketType, 0)
         guard descriptor >= 0 else {
             return false
         }
         defer { close(descriptor) }
 
+        if reuseAddress {
+            var enabled: Int32 = 1
+            guard setsockopt(
+                descriptor,
+                SOL_SOCKET,
+                SO_REUSEADDR,
+                &enabled,
+                socklen_t(MemoryLayout<Int32>.size)
+            ) == 0 else {
+                return false
+            }
+        }
+
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = in_port_t(port).bigEndian
-        let bindHost = host == "localhost" ? "127.0.0.1" : host
-        guard inet_pton(AF_INET, bindHost, &address.sin_addr) == 1 else {
+        guard inet_pton(AF_INET, host, &address.sin_addr) == 1 else {
             return false
         }
 
@@ -86,6 +140,60 @@ public struct RuntimePortAllocator: Sendable {
                 Darwin.bind(descriptor, socketAddress, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
             }
         }
+    }
+
+    /// On macOS/BSD, a non-root bind(..., SO_REUSEADDR) returns EADDRINUSE when
+    /// TIME_WAIT/FIN_WAIT_2 sockets from an earlier root-owned TUN Mihomo remain
+    /// on the port, even though the replacement root-owned Mihomo can reuse it.
+    /// Confirm no live TCP listener is accepting connections on loopback before
+    /// allowing privileged TUN launches to keep the preferred port.
+    private static func hasNoActiveTCPListener(host: String, port: Int) -> Bool {
+        let probeHost: String
+        let normalized = normalizedBindHost(host)
+        probeHost = normalized == "0.0.0.0" ? "127.0.0.1" : normalized
+
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+
+        let flags = fcntl(descriptor, F_GETFL, 0)
+        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            return false
+        }
+
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(port).bigEndian
+        guard inet_pton(AF_INET, probeHost, &address.sin_addr) == 1 else {
+            return false
+        }
+
+        let result = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                Darwin.connect(descriptor, socketAddress, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if result == 0 {
+            return false
+        }
+        if errno == ECONNREFUSED {
+            return true
+        }
+        guard errno == EINPROGRESS else {
+            return false
+        }
+
+        var descriptorSet = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+        guard Darwin.poll(&descriptorSet, 1, 30) > 0 else {
+            return false
+        }
+        var socketError: Int32 = 0
+        var errorLength = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &socketError, &errorLength) == 0 else {
+            return false
+        }
+        return socketError == ECONNREFUSED
     }
 }
 
@@ -105,27 +213,25 @@ public struct RuntimeConfigurationPreparer: Sendable {
         sourceURL: URL,
         runtimeDirectoryURL: URL,
         routingOverrides: [RoutingOverride] = [],
-        privilegedTUN: Bool = false
+        privilegedTUN: Bool = false,
+        unifiedDelay: Bool = false
     ) throws -> PreparedRuntimeConfiguration {
         let sourceYAML = try String(contentsOf: sourceURL, encoding: .utf8)
         let settings = try MihomoConfigurationInspector.inspect(yaml: sourceYAML)
-        let vpnRuleTarget: String?
-        if routingOverrides.contains(where: { $0.policy == .vpn }) {
-            guard let target = RoutingVPNTargetResolver.target(from: sourceYAML) else {
-                throw RuntimeConfigurationError.missingVPNPolicyGroup
-            }
-            vpnRuleTarget = target
-        } else {
-            vpnRuleTarget = nil
-        }
+        let vpnRuleTarget = try resolveVPNRuleTarget(
+            sourceYAML: sourceYAML,
+            routingOverrides: routingOverrides
+        )
         let mixedPort = try portAllocator.availableTCPPort(
             host: "127.0.0.1",
-            preferredPort: settings.httpPort
+            preferredPort: settings.httpPort,
+            privileged: privilegedTUN
         )
         let controllerPort = try portAllocator.availableTCPPort(
             host: "127.0.0.1",
             preferredPort: settings.controllerPort,
-            excluding: [mixedPort]
+            excluding: [mixedPort],
+            privileged: privilegedTUN
         )
         let dnsListenPort: Int?
         if let preferredDNSPort = settings.dnsListenPort {
@@ -138,24 +244,96 @@ public struct RuntimeConfigurationPreparer: Sendable {
             dnsListenPort = nil
         }
 
-        var runtimeYAML = try rewrite(
-            yaml: sourceYAML,
+        return try finalizePreparedConfiguration(
+            sourceYAML: sourceYAML,
+            runtimeDirectoryURL: runtimeDirectoryURL,
             mixedPort: mixedPort,
             controllerPort: controllerPort,
             dnsListenPort: dnsListenPort,
             routingOverrides: routingOverrides,
-            vpnRuleTarget: vpnRuleTarget
+            vpnRuleTarget: vpnRuleTarget,
+            privilegedTUN: privilegedTUN,
+            unifiedDelay: unifiedDelay
         )
-        let controllerSecret = privilegedTUN ? UUID().uuidString + UUID().uuidString : settings.secret
-        if privilegedTUN, let controllerSecret {
-            runtimeYAML = try TUNConfiguration.normalized(yaml: runtimeYAML, secret: controllerSecret)
+    }
+
+    public func prepareForHotReload(
+        sourceURL: URL,
+        runtimeDirectoryURL: URL,
+        routingOverrides: [RoutingOverride] = [],
+        mixedPort: Int,
+        controllerPort: Int,
+        dnsListenPort: Int?,
+        controllerSecret: String? = nil,
+        unifiedDelay: Bool = false
+    ) throws -> PreparedRuntimeConfiguration {
+        let sourceYAML = try String(contentsOf: sourceURL, encoding: .utf8)
+        let settings = try MihomoConfigurationInspector.inspect(yaml: sourceYAML)
+        let vpnRuleTarget = try resolveVPNRuleTarget(
+            sourceYAML: sourceYAML,
+            routingOverrides: routingOverrides
+        )
+        return try finalizePreparedConfiguration(
+            sourceYAML: sourceYAML,
+            runtimeDirectoryURL: runtimeDirectoryURL,
+            mixedPort: mixedPort,
+            controllerPort: controllerPort,
+            dnsListenPort: settings.dnsListenPort == nil ? nil : (dnsListenPort ?? settings.dnsListenPort),
+            routingOverrides: routingOverrides,
+            vpnRuleTarget: vpnRuleTarget,
+            privilegedTUN: false,
+            existingControllerSecret: controllerSecret,
+            unifiedDelay: unifiedDelay
+        )
+    }
+
+    private func resolveVPNRuleTarget(
+        sourceYAML: String,
+        routingOverrides: [RoutingOverride]
+    ) throws -> String? {
+        guard routingOverrides.contains(where: { $0.policy == .vpn }) else {
+            return nil
         }
-        try FileManager.default.createDirectory(
-            at: runtimeDirectoryURL,
-            withIntermediateDirectories: true
+        guard let target = RoutingVPNTargetResolver.target(from: sourceYAML) else {
+            throw RuntimeConfigurationError.missingVPNPolicyGroup
+        }
+        return target
+    }
+
+    private func finalizePreparedConfiguration(
+        sourceYAML: String,
+        runtimeDirectoryURL: URL,
+        mixedPort: Int,
+        controllerPort: Int,
+        dnsListenPort: Int?,
+        routingOverrides: [RoutingOverride],
+        vpnRuleTarget: String?,
+        privilegedTUN: Bool,
+        existingControllerSecret: String? = nil,
+        unifiedDelay: Bool
+    ) throws -> PreparedRuntimeConfiguration {
+        let controllerSecret = existingControllerSecret ?? (UUID().uuidString + UUID().uuidString)
+        var runtimeYAML = try rewrite(
+            yaml: sourceYAML,
+            mixedPort: mixedPort,
+            controllerPort: controllerPort,
+            controllerSecret: controllerSecret,
+            dnsListenPort: dnsListenPort,
+            routingOverrides: routingOverrides,
+            vpnRuleTarget: vpnRuleTarget,
+            unifiedDelay: unifiedDelay
         )
+        let privilegedConfigurationData: Data?
+        if privilegedTUN {
+            let privilegedYAML = try TUNConfiguration.normalized(yaml: runtimeYAML, secret: controllerSecret)
+            privilegedConfigurationData = Data(privilegedYAML.utf8)
+            runtimeYAML = try TUNConfiguration.redactingSecret(from: privilegedYAML)
+        } else {
+            privilegedConfigurationData = nil
+        }
+        try PrivateFileStorage.ensurePrivateDirectory(at: runtimeDirectoryURL)
         let configURL = runtimeDirectoryURL.appendingPathComponent("config.yaml")
-        try runtimeYAML.write(to: configURL, atomically: true, encoding: .utf8)
+        try PrivateFileStorage.writePrivateString(runtimeYAML, to: configURL)
         try copyGeoData(to: runtimeDirectoryURL)
 
         return PreparedRuntimeConfiguration(
@@ -164,7 +342,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
             mixedPort: mixedPort,
             controllerURL: URL(string: "http://127.0.0.1:\(controllerPort)")!,
             controllerSecret: controllerSecret,
-            dnsListenPort: dnsListenPort
+            dnsListenPort: dnsListenPort,
+            privilegedConfigurationData: privilegedConfigurationData
         )
     }
 
@@ -195,21 +374,33 @@ public struct RuntimeConfigurationPreparer: Sendable {
         yaml: String,
         mixedPort: Int,
         controllerPort: Int,
+        controllerSecret: String,
         dnsListenPort: Int?,
         routingOverrides: [RoutingOverride],
-        vpnRuleTarget: String?
+        vpnRuleTarget: String?,
+        unifiedDelay: Bool
     ) throws -> String {
-        guard var configuration = try Yams.compose(yaml: yaml), configuration.mapping != nil else {
-            throw MihomoConfigurationInspectionError.invalidMapping
-        }
+        var configuration = Node.mapping(try TUNConfiguration.managedMapping(yaml: yaml))
         configuration["mixed-port"] = Node(String(mixedPort), Tag(.int))
         // Both macOS proxy protocols use the managed mixed listener. Leaving
         // imported dedicated listeners enabled can bind the same port twice.
-        for key in ["port", "socks-port"] where MihomoYAMLValue.value(key, in: configuration) != nil {
+        for key in ["port", "socks-port", "redir-port", "tproxy-port"]
+            where MihomoYAMLValue.value(key, in: configuration) != nil {
             configuration[key] = Node("0", Tag(.int))
         }
+        configuration["allow-lan"] = Node("false", Tag(.bool))
+        configuration["bind-address"] = Node("127.0.0.1")
         configuration["external-controller"] = Node("127.0.0.1:\(controllerPort)", Tag(.str), .singleQuoted)
-        configuration["unified-delay"] = Node("true", Tag(.bool))
+        configuration["external-controller-cors"] = [
+            "allow-origins": Node([Node](), .implicit, Node.Sequence.Style.flow),
+            "allow-private-network": Node("false", Tag(.bool)),
+        ]
+        configuration["secret"] = Node(controllerSecret, Tag(.str), .singleQuoted)
+        // Measure end-to-end handshake + HTTP delay by default so protocol setup
+        // differences (e.g., TCP+Reality vs QUIC/Hysteria2) stay visible in UI and url-test.
+        if MihomoYAMLValue.value("unified-delay", in: configuration) == nil {
+            configuration["unified-delay"] = Node(unifiedDelay ? "true" : "false", Tag(.bool))
+        }
         configuration["tcp-concurrent"] = Node("true", Tag(.bool))
         if MihomoYAMLValue.value("find-process-mode", in: configuration) == nil {
             configuration["find-process-mode"] = Node("always", Tag(.str))
@@ -392,8 +583,10 @@ public struct RuntimeConfigurationPreparer: Sendable {
                 continue
             }
             let destination = runtimeDirectoryURL.appendingPathComponent(file.destination)
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.copyItem(at: source, to: destination)
+            if !Self.geoDataMatches(source: source, destination: destination) {
+                try? FileManager.default.removeItem(at: destination)
+                try FileManager.default.copyItem(at: source, to: destination)
+            }
             copiedRequiredFiles.insert(file.destination)
         }
 
@@ -401,6 +594,18 @@ public struct RuntimeConfigurationPreparer: Sendable {
               copiedRequiredFiles.contains("geosite.dat") else {
             throw RuntimeConfigurationError.geoDataMissing
         }
+    }
+
+    private static func geoDataMatches(source: URL, destination: URL) -> Bool {
+        guard let sourceAttributes = try? FileManager.default.attributesOfItem(atPath: source.path),
+              let destinationAttributes = try? FileManager.default.attributesOfItem(atPath: destination.path),
+              let sourceSize = sourceAttributes[.size] as? NSNumber,
+              let destinationSize = destinationAttributes[.size] as? NSNumber,
+              let sourceModified = sourceAttributes[.modificationDate] as? Date,
+              let destinationModified = destinationAttributes[.modificationDate] as? Date else {
+            return false
+        }
+        return sourceSize == destinationSize && sourceModified == destinationModified
     }
 }
 

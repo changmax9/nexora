@@ -23,7 +23,7 @@ rules: [MATCH,DIRECT]
     #expect(settings.secret == secret)
     #expect(settings.tunEnabled)
     #expect(!yaml.contains("untrusted"))
-    #expect(yaml.contains("stack: gvisor"))
+    #expect(yaml.contains("stack: mixed"))
     #expect(yaml.contains("auto-route: true"))
     #expect(yaml.contains("auto-detect-interface: true"))
     #expect(yaml.contains("allow-lan: false"))
@@ -49,10 +49,83 @@ rules: [MATCH,DIRECT]
         #expect(proxy["reality-opts"]?["short-id"]?.scalar?.string == "00123456")
         #expect(root["tun"]?["mtu"]?.int == 1400)
         #expect(root["tun"]?["route-exclude-address"]?.sequence?.first?.string == "192.0.2.0/24")
-        #expect(root["tun"]?["stack"]?.string == "gvisor")
+        #expect(root["tun"]?["stack"]?.string == "mixed")
         #expect(root["tun"]?["auto-route"]?.bool == true)
         #expect(root["external-ui"] == nil)
     }
+}
+
+@Test func tunNormalizesFakeIPSnifferToOverrideStaleFakeIPDestinations() throws {
+    let secret = String(repeating: "a", count: 32)
+    let profileWithDisabledOverride = """
+    mixed-port: 17890
+    external-controller: '127.0.0.1:19090'
+    dns:
+      enable: true
+      enhanced-mode: fake-ip
+      fake-ip-range: 198.18.0.1/16
+      nameserver: ['https://1.1.1.1/dns-query']
+    sniffer:
+      enable: true
+      force-dns-mapping: true
+      override-destination: false
+      parse-pure-ip: true
+      skip-domain:
+        - Mijia Cloud
+      sniff:
+        HTTP:
+          ports: [80, 8080-8880]
+          override-destination: true
+        TLS:
+          ports: [443, 8443]
+          override-destination: false
+        QUIC:
+          ports: [443]
+    proxies: []
+    proxy-groups: []
+    rules: ['MATCH,DIRECT']
+    """
+    let prepared = try TUNConfiguration.normalized(yaml: profileWithDisabledOverride, secret: secret)
+    let validated = try TUNConfiguration.validateAtBoundary(Data(prepared.utf8))
+    for document in [prepared, String(decoding: validated, as: UTF8.self)] {
+        let root = try #require(try Yams.compose(yaml: document))
+        let sniffer = try #require(root["sniffer"])
+        #expect(sniffer["enable"]?.bool == true)
+        #expect(sniffer["force-dns-mapping"]?.bool == true)
+        #expect(sniffer["parse-pure-ip"]?.bool == true)
+        #expect(sniffer["override-destination"]?.bool == true)
+        #expect(sniffer["skip-domain"]?.array(of: String.self) == ["Mijia Cloud"])
+        #expect(sniffer["sniff"]?["TLS"]?["override-destination"]?.bool == true)
+        #expect(sniffer["sniff"]?["TLS"]?["ports"]?.sequence?.compactMap(\.int) == [443, 8443])
+    }
+
+    let profileWithoutSniffer = """
+    mixed-port: 17890
+    external-controller: '127.0.0.1:19090'
+    dns:
+      enable: true
+      enhanced-mode: fake-ip
+      nameserver: ['https://1.1.1.1/dns-query']
+    proxies: []
+    proxy-groups: []
+    rules: ['MATCH,DIRECT']
+    """
+    let addedSnifferYAML = try TUNConfiguration.normalized(yaml: profileWithoutSniffer, secret: secret)
+    let addedRoot = try #require(try Yams.compose(yaml: addedSnifferYAML))
+    #expect(addedRoot["sniffer"]?["enable"]?.bool == true)
+    #expect(addedRoot["sniffer"]?["override-destination"]?.bool == true)
+    #expect(addedRoot["sniffer"]?["parse-pure-ip"]?.bool == true)
+    #expect(addedRoot["sniffer"]?["sniff"]?["TLS"] != nil)
+    #expect(addedRoot["sniffer"]?["sniff"]?["QUIC"] != nil)
+
+    let explicitlyDisabledSniffer = profileWithoutSniffer + "\nsniffer:\n  enable: false\n"
+    let disabledYAML = try TUNConfiguration.normalized(yaml: explicitlyDisabledSniffer, secret: secret)
+    let disabledRoot = try #require(try Yams.compose(yaml: disabledYAML))
+    #expect(disabledRoot["sniffer"]?["enable"]?.bool == false)
+
+    let nonFakeIPYAML = try TUNConfiguration.normalized(yaml: tunProfile, secret: secret)
+    let nonFakeIPRoot = try #require(try Yams.compose(yaml: nonFakeIPYAML))
+    #expect(nonFakeIPRoot["sniffer"] == nil)
 }
 
 @Test func tunBoundaryRejectsMissingSecret() {
@@ -247,12 +320,23 @@ private final class FakeTUNDaemonManager: TUNDaemonManaging, @unchecked Sendable
 private final class FakeTUNHelperSession: TUNHelperSession, @unchecked Sendable {
     private let lock = NSLock()
     private let startError: Error?
+    private var livenessSequence: [TUNLiveness]
+    private let statusOutput: String
     private(set) var startCount = 0
     private(set) var stopCount = 0
+    private(set) var statusCount = 0
+    private(set) var checkHealthCount = 0
+    private(set) var flushDNSCacheCount = 0
     private(set) var invalidateCount = 0
 
-    init(startError: Error? = nil) {
+    init(
+        startError: Error? = nil,
+        livenessSequence: [TUNLiveness] = [TUNLiveness(running: true, processIdentifier: 4242)],
+        statusOutput: String = ""
+    ) {
         self.startError = startError
+        self.livenessSequence = livenessSequence
+        self.statusOutput = statusOutput
     }
 
     func start(configuration: Data) async throws {
@@ -269,7 +353,25 @@ private final class FakeTUNHelperSession: TUNHelperSession, @unchecked Sendable 
     }
 
     func status() async throws -> TUNHealth {
-        TUNHealth(running: true, output: "")
+        lock.withLock {
+            statusCount += 1
+            let running = livenessSequence.first?.running ?? false
+            return TUNHealth(running: running, output: statusOutput)
+        }
+    }
+
+    func checkHealth() async throws -> TUNLiveness {
+        lock.withLock {
+            checkHealthCount += 1
+            if livenessSequence.count > 1 {
+                return livenessSequence.removeFirst()
+            }
+            return livenessSequence.first ?? TUNLiveness(running: true, processIdentifier: 0)
+        }
+    }
+
+    func flushDNSCache() async {
+        lock.withLock { flushDNSCacheCount += 1 }
     }
 
     func invalidate() {
@@ -431,4 +533,170 @@ private final class FakeTUNHelperSession: TUNHelperSession, @unchecked Sendable 
     #expect(createdSessions == 1)
     #expect(daemon.unregisterCount == 0)
     #expect(daemon.registerCount == 0)
+}
+
+@MainActor
+@Test func privilegedTUNMonitorUsesLightweightHealthChecksAndExposesHelperPID() async throws {
+    let daemon = FakeTUNDaemonManager()
+    let session = FakeTUNHelperSession(
+        livenessSequence: [
+            TUNLiveness(running: true, processIdentifier: 4242),
+            TUNLiveness(running: true, processIdentifier: 4242),
+            TUNLiveness(running: false, processIdentifier: 0),
+        ],
+        statusOutput: "fatal: tun exited"
+    )
+    let service = PrivilegedTUNService(
+        daemon: daemon,
+        requirementProvider: { "anchor apple generic" },
+        sessionFactory: { _ in session },
+        retryDelay: .milliseconds(5),
+        reregisterDelay: .milliseconds(5),
+        monitorInterval: .milliseconds(15)
+    )
+    let core = MihomoCoreService(coreBinaryURL: nil, privilegedTUN: service)
+    var terminationMessage: String?
+    service.onUnexpectedTermination = { message in
+        terminationMessage = message
+    }
+
+    try await service.start(configuration: Data("ok".utf8))
+    #expect(service.isRunning)
+    #expect(service.processIdentifier == 4242)
+    #expect(core.processIdentifier == 4242)
+    #expect(session.statusCount == 0)
+    #expect(session.checkHealthCount == 1)
+
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while service.isRunning, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(!service.isRunning)
+    #expect(service.processIdentifier == nil)
+    #expect(core.processIdentifier == nil)
+    #expect(session.checkHealthCount >= 3)
+    #expect(session.statusCount == 1)
+    #expect(terminationMessage == "fatal: tun exited")
+}
+
+@Test func tunNormalizationDefaultsEndpointIndependentNATAndCarriesSafeTuningOptions() throws {
+    let secret = String(repeating: "b", count: 32)
+    let defaultPrepared = try TUNConfiguration.normalized(yaml: tunProfile, secret: secret)
+    let defaultRoot = try #require(try Yams.compose(yaml: defaultPrepared))
+    #expect(defaultRoot["tun"]?["endpoint-independent-nat"]?.bool == true)
+
+    let customYAML = """
+    mixed-port: 17890
+    external-controller: '127.0.0.1:19090'
+    tun:
+      mtu: 1400
+      strict-route: true
+      endpoint-independent-nat: false
+      udp-timeout: 45
+      exclude-interface: [en0]
+      stack: system
+    proxies: []
+    proxy-groups: []
+    rules: ['MATCH,DIRECT']
+    """
+    let prepared = try TUNConfiguration.normalized(yaml: customYAML, secret: secret)
+    let validated = try TUNConfiguration.validateAtBoundary(Data(prepared.utf8))
+    for document in [prepared, String(decoding: validated, as: UTF8.self)] {
+        let root = try #require(try Yams.compose(yaml: document))
+        #expect(root["tun"]?["stack"]?.string == "mixed")
+        #expect(root["tun"]?["strict-route"]?.bool == true)
+        #expect(root["tun"]?["endpoint-independent-nat"]?.bool == false)
+        #expect(root["tun"]?["udp-timeout"]?.int == 45)
+        #expect(root["tun"]?["exclude-interface"]?.sequence?.first?.string == "en0")
+    }
+}
+
+@MainActor
+@Test func privilegedTUNServiceForwardsFlushDNSCacheOnlyWhileRunning() async throws {
+    let daemon = FakeTUNDaemonManager()
+    let session = FakeTUNHelperSession()
+    let service = PrivilegedTUNService(
+        daemon: daemon,
+        requirementProvider: { "anchor apple generic" },
+        sessionFactory: { _ in session },
+        retryDelay: .milliseconds(5),
+        reregisterDelay: .milliseconds(5)
+    )
+    await service.flushDNSCache()
+    #expect(session.flushDNSCacheCount == 0)
+
+    try await service.start(configuration: Data("ok".utf8))
+    defer { service.invalidate() }
+    await service.flushDNSCache()
+    #expect(session.flushDNSCacheCount == 1)
+}
+
+@Test func tunBoundaryStripsDangerousKeysLocksCORSAndValidatesPortsAndDNS() throws {
+    let secret = String(repeating: "c", count: 32)
+    let dangerousYAML = """
+    mixed-port: 17890
+    <<: {tuic-server: {}, ss-config: inert, vmess-config: inert}
+    redir-port: 7892
+    tproxy-port: 7893
+    external-controller: '127.0.0.1:19090'
+    tunnels:
+      - tcp/0.0.0.0:2222/127.0.0.1:22
+    geox-url:
+      geoip: https://evil.example/geoip.dat
+    geo-auto-update: true
+    geo-update-interval: 1
+    external-doh-server: https://evil.example/dns
+    ebpf:
+      redirect-to-tun: [eth0]
+    proxies: []
+    proxy-groups: []
+    rules: ['MATCH,DIRECT']
+    """
+    let prepared = try TUNConfiguration.normalized(yaml: dangerousYAML, secret: secret)
+    let root = try #require(try Yams.compose(yaml: prepared))
+    #expect(root["tunnels"] == nil)
+    #expect(root["tuic-server"] == nil && root["ss-config"] == nil && root["vmess-config"] == nil)
+    #expect(root["geox-url"] == nil)
+    #expect(root["geo-auto-update"] == nil)
+    #expect(root["geo-update-interval"] == nil)
+    #expect(root["external-doh-server"] == nil)
+    #expect(root["ebpf"] == nil)
+    #expect(root["redir-port"]?.int == 0)
+    #expect(root["tproxy-port"]?.int == 0)
+    #expect(root["external-controller-cors"]?["allow-private-network"]?.bool == false)
+    #expect(root["external-controller-cors"]?["allow-origins"]?.sequence?.isEmpty == true)
+
+    let redacted = try TUNConfiguration.redactingSecret(from: prepared)
+    let redactedRoot = try #require(try Yams.compose(yaml: redacted))
+    #expect(redactedRoot["secret"] == nil)
+    #expect(redactedRoot["tun"]?["enable"]?.bool == true)
+
+    for badPortYAML in [
+        "mixed-port: 80\nexternal-controller: '127.0.0.1:19090'",
+        "port: 443\nexternal-controller: '127.0.0.1:19090'",
+        "socks-port: 22\nexternal-controller: '127.0.0.1:19090'",
+        "mixed-port: 17890\nexternal-controller: '127.0.0.1:19090'\ndns:\n  listen: '0.0.0.0:15353'",
+        "mixed-port: 17890\nexternal-controller: '127.0.0.1:19090'\ndns:\n  listen: '127.0.0.1:53'",
+    ] {
+        #expect(throws: (any Error).self) {
+            try TUNConfiguration.normalized(yaml: badPortYAML, secret: secret)
+        }
+    }
+}
+
+@Test func tunBoundaryRejectsCaseInsensitiveFileProvidersAndPEMPathBypasses() {
+    let secret = String(repeating: "d", count: 32)
+    let upperFileProvider = tunProfile + "\nproxy-providers:\n  local:\n    type: FILE\n    path: local.yaml\n"
+    #expect(throws: (any Error).self) {
+        try TUNConfiguration.normalized(yaml: upperFileProvider, secret: secret)
+    }
+
+    let pemBypass = tunProfile.replacingOccurrences(
+        of: "proxies: []",
+        with: "proxies:\n  - name: tls\n    type: trojan\n    certificate: /tmp/-----BEGIN /secret.pem"
+    )
+    #expect(throws: (any Error).self) {
+        try TUNConfiguration.normalized(yaml: pemBypass, secret: secret)
+    }
 }

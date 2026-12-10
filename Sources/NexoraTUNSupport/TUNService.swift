@@ -95,6 +95,8 @@ public struct TUNServiceError: LocalizedError, Sendable {
     func start(configuration: Data, reply: @escaping @Sendable (String?) -> Void)
     func stop(reply: @escaping @Sendable () -> Void)
     func status(reply: @escaping @Sendable (Bool, String) -> Void)
+    func checkHealth(reply: @escaping @Sendable (Bool, Int32) -> Void)
+    func flushDNSCache(reply: @escaping @Sendable () -> Void)
 }
 
 public enum TUNConfiguration {
@@ -118,8 +120,23 @@ public enum TUNConfiguration {
         config["secret"] = Node(secret, Tag(.str), .singleQuoted)
         config["allow-lan"] = Node("false", Tag(.bool))
         config["bind-address"] = Node("127.0.0.1")
-        for key in ["external-controller-unix", "external-controller-pipe", "external-controller-tls", "external-ui", "external-ui-url", "external-ui-name", "tls", "listeners"] {
-            config[key] = nil
+        config["external-controller-cors"] = [
+            "allow-origins": Node([Node](), .implicit, Node.Sequence.Style.flow),
+            "allow-private-network": Node("false", Tag(.bool)),
+        ]
+        config = removingUnmanagedListeners(from: config)
+        let privilegedOnly: Set<String> = ["tls", "geox-url", "geo-auto-update", "geo-update-interval", "ebpf"]
+        config = Node.Mapping(config.filter { !privilegedOnly.contains($0.key.string?.lowercased() ?? "") },
+                              config.tag, config.style, config.mark, config.anchor)
+        for key in ["redir-port", "tproxy-port"] where config[key] != nil {
+            config[key] = Node("0", Tag(.int))
+        }
+        for key in ["mixed-port", "port", "socks-port"] {
+            guard let raw = config[key], raw.null == nil else { continue }
+            guard let portValue = raw.int ?? raw.string.flatMap(Int.init),
+                  portValue == 0 || (1024...65_535).contains(portValue) else {
+                throw TUNServiceError("TUN requires unprivileged listener ports (1024-65535).")
+            }
         }
         for group in ["proxy-providers", "rule-providers"] {
             guard var providers = config[group]?.mapping else { continue }
@@ -133,8 +150,23 @@ public enum TUNConfiguration {
                         throw TUNServiceError("TUN provider '\(name)' uses an external file path. Import a profile with relative provider paths.")
                     }
                 }
-                if provider["type"]?.string == "file" {
+                let providerType = provider["type"]?.string?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if providerType == "file" {
                     throw TUNServiceError("TUN cannot copy external file provider '\(name)'. Use an inline or HTTP provider.")
+                }
+                if let providerType, !["http", "inline"].contains(providerType) {
+                    throw TUNServiceError("TUN provider '\(name)' has an unsupported type.")
+                }
+                if providerType == "http" {
+                    guard let rawURL = provider["url"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          let url = URL(string: rawURL),
+                          let scheme = url.scheme?.lowercased(),
+                          ["http", "https"].contains(scheme),
+                          let host = url.host, !host.isEmpty else {
+                        throw TUNServiceError("TUN HTTP provider '\(name)' requires an http:// or https:// URL.")
+                    }
                 }
                 provider["path"] = Node("providers/\(UUID().uuidString).yaml")
                 providers[index].value = provider
@@ -142,21 +174,83 @@ public enum TUNConfiguration {
             config[group] = .mapping(providers)
         }
         // Only carry tuning options understood by the privileged helper.
+        // Use the mixed TUN stack (system TCP and gVisor UDP).
         let requested = config["tun"]
         let enabled = Node("true", Tag(.bool))
-        var tun: Node = ["enable": enabled, "stack": "gvisor", "auto-route": enabled,
-                         "auto-detect-interface": enabled, "dns-hijack": ["any:53", "tcp://any:53"]]
-        for key in ["mtu", "route-exclude-address", "inet4-route-exclude-address", "inet6-route-exclude-address"] {
-            tun[key] = requested?[key]
+        var tun: Node = ["enable": enabled, "stack": "mixed", "auto-route": enabled,
+                         "auto-detect-interface": enabled, "endpoint-independent-nat": enabled,
+                         "dns-hijack": ["any:53", "tcp://any:53"]]
+        for key in [
+            "mtu",
+            "strict-route",
+            "endpoint-independent-nat",
+            "udp-timeout",
+            "exclude-interface",
+            "route-exclude-address",
+            "inet4-route-exclude-address",
+            "inet6-route-exclude-address",
+        ] {
+            if let value = requested?[key] {
+                tun[key] = value
+            }
         }
         config["tun"] = tun
         var dns: Node = config["dns"]?.mapping.map(Node.mapping) ?? [:]
+        if let listenNode = dns["listen"], listenNode.null == nil {
+            guard let listen = listenNode.string,
+                  isValidLoopbackUnprivilegedEndpoint(listen) else {
+                throw TUNServiceError("TUN DNS listener must use a loopback address and unprivileged port.")
+            }
+        }
         dns["enable"] = Node("true", Tag(.bool))
         if dns["nameserver"] == nil { dns["nameserver"] = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"] }
         config["dns"] = dns
+        if dns["enhanced-mode"]?.string?.lowercased() == "fake-ip" {
+            normalizeFakeIPSniffer(in: &config)
+        }
         let yaml = try Yams.serialize(node: .mapping(config), allowUnicode: true)
         guard yaml.utf8.count <= maximumSize else { throw TUNServiceError("The normalized TUN profile is too large.") }
         return yaml
+    }
+
+    /// Each privileged TUN launch uses a fresh private runtime directory without a
+    /// persisted fake-ip cache. When an app reconnects using a cached 198.18.x.x
+    /// address, sniffing must override the destination with the TLS/HTTP/QUIC
+    /// hostname so proxies without server-side sniffing (such as Hysteria2) do
+    /// not dial the unroutable fake IP.
+    private static func normalizeFakeIPSniffer(in config: inout Node.Mapping) {
+        let enabled = Node("true", Tag(.bool))
+        let defaultSniff: Node = [
+            "HTTP": ["ports": [Node("80", Tag(.int)), "8080-8880"], "override-destination": enabled],
+            "TLS": ["ports": [Node("443", Tag(.int)), Node("8443", Tag(.int))]],
+            "QUIC": ["ports": [Node("443", Tag(.int)), Node("8443", Tag(.int))]],
+        ]
+        var sniffer: Node
+        if let existing = config["sniffer"], existing.mapping != nil {
+            if existing["enable"]?.bool == false { return }
+            sniffer = existing
+        } else if config["sniffer"] == nil {
+            sniffer = [:]
+        } else {
+            return
+        }
+        sniffer["enable"] = enabled
+        sniffer["force-dns-mapping"] = enabled
+        sniffer["parse-pure-ip"] = enabled
+        sniffer["override-destination"] = enabled
+        if var sniff = sniffer["sniff"]?.mapping {
+            for index in sniff.indices {
+                var rule = sniff[index].value
+                if rule["override-destination"]?.bool == false {
+                    rule["override-destination"] = enabled
+                    sniff[index].value = rule
+                }
+            }
+            sniffer["sniff"] = .mapping(sniff)
+        } else {
+            sniffer["sniff"] = defaultSniff
+        }
+        config["sniffer"] = sniffer
     }
 
     public static func validateAtBoundary(_ data: Data) throws -> Data {
@@ -168,12 +262,62 @@ public enum TUNConfiguration {
         return Data(try normalized(config: &config, secret: secret).utf8)
     }
 
-    private static func profileNode(_ yaml: String) throws -> Node.Mapping {
+    public static func redactingSecret(from normalizedYAML: String) throws -> String {
+        let config = try profileNode(normalizedYAML)
+        let redacted = Node.Mapping(
+            config.compactMap { pair in
+                if pair.key.string?.lowercased() == "secret" {
+                    return nil
+                }
+                return (pair.key, pair.value)
+            },
+            config.tag,
+            config.style,
+            config.mark,
+            config.anchor
+        )
+        return try Yams.serialize(node: .mapping(redacted), allowUnicode: true)
+    }
+
+    private static func isValidLoopbackUnprivilegedEndpoint(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let components = URLComponents(string: "http://\(trimmed)"),
+              let host = components.host,
+              ["127.0.0.1", "[::1]"].contains(host),
+              components.user == nil,
+              components.password == nil,
+              components.path.isEmpty,
+              components.query == nil,
+              components.fragment == nil,
+              let port = components.port,
+              (1024...65_535).contains(port) else {
+            return false
+        }
+        return true
+    }
+
+    /// Both launch paths use the same effective mapping before removing network entry points.
+    public static func managedMapping(yaml: String) throws -> Node.Mapping {
+        removingUnmanagedListeners(from: try profileNode(yaml, privileged: false))
+    }
+
+    private static func removingUnmanagedListeners(from mapping: Node.Mapping) -> Node.Mapping {
+        let restricted: Set<String> = [
+            "listeners", "tunnels", "ss-config", "vmess-config", "tuic-server",
+            "external-controller-unix", "external-controller-pipe", "external-controller-tls",
+            "external-ui", "external-ui-url", "external-ui-name", "external-doh-server",
+        ]
+        return Node.Mapping(mapping.filter { !restricted.contains($0.key.string?.lowercased() ?? "") },
+                            mapping.tag, mapping.style, mapping.mark, mapping.anchor)
+    }
+
+    private static func profileNode(_ yaml: String, privileged: Bool = true) throws -> Node.Mapping {
         guard yaml.utf8.count <= maximumSize, let node = try Yams.compose(yaml: yaml), node.mapping != nil else {
             throw TUNServiceError("The TUN profile is invalid or too large.")
         }
         var budget = maximumSize
-        guard let mapping = try expanded(node, depth: 0, budget: &budget).mapping else {
+        guard let mapping = try expanded(node, depth: 0, budget: &budget, privileged: privileged).mapping else {
             throw TUNServiceError("The TUN profile must be a YAML mapping.")
         }
         return mapping
@@ -181,7 +325,7 @@ public enum TUNConfiguration {
 
     /// Resolve merges before enforcing helper policy. Keep the scalar's original spelling
     /// and quoting, even when a password or short-id looks like a YAML number.
-    private static func expanded(_ node: Node, depth: Int, budget: inout Int) throws -> Node {
+    private static func expanded(_ node: Node, depth: Int, budget: inout Int, privileged: Bool) throws -> Node {
         budget -= 1
         guard depth < 64, budget >= 0 else { throw TUNServiceError("The expanded TUN profile is too large or deeply nested.") }
         switch node {
@@ -191,14 +335,15 @@ public enum TUNConfiguration {
             scalar.anchor = nil
             return .scalar(scalar)
         case .sequence(let sequence):
-            return Node(try sequence.map { try expanded($0, depth: depth + 1, budget: &budget) }, sequence.tag, sequence.style)
+            let items = try sequence.map { try expanded($0, depth: depth + 1, budget: &budget, privileged: privileged) }
+            return .sequence(Node.Sequence(items, sequence.tag, sequence.style, sequence.mark))
         case .mapping(let mapping):
             var inherited: [(Node, Node)] = []
             var explicit: [(Node, Node)] = []
             for (key, value) in mapping {
-                let field = try expanded(key, depth: depth + 1, budget: &budget)
+                let field = try expanded(key, depth: depth + 1, budget: &budget, privileged: privileged)
                 guard let name = field.scalar?.string else { throw TUNServiceError("Invalid TUN profile key.") }
-                let child = try expanded(value, depth: depth + 1, budget: &budget)
+                let child = try expanded(value, depth: depth + 1, budget: &budget, privileged: privileged)
                 if key.tag == Tag(.merge) {
                     let sources = child.sequence.map(Array.init) ?? [child]
                     for source in sources.reversed() {
@@ -206,9 +351,12 @@ public enum TUNConfiguration {
                         inherited.append(contentsOf: fields.map { ($0.key, $0.value) })
                     }
                 } else {
-                    if ["certificate", "private-key", "client-cert", "client-key", "ca"].contains(name),
-                       let path = child.scalar?.string, !path.isEmpty, !path.contains("-----BEGIN ") {
-                        throw TUNServiceError("TUN requires inline PEM certificates; external certificate files are not read with administrator privileges.")
+                    if privileged, ["certificate", "private-key", "client-cert", "client-key", "ca", "ca-file"].contains(name),
+                       let path = child.scalar?.string {
+                        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty, !(trimmed.hasPrefix("-----BEGIN ") && trimmed.contains("-----END ")) {
+                            throw TUNServiceError("TUN requires inline PEM certificates; external certificate files are not read with administrator privileges.")
+                        }
                     }
                     explicit.append((field, child))
                 }

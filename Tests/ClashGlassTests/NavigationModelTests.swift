@@ -176,9 +176,10 @@ import Testing
 }
 
 @Test func proxyNodeFilterFindsSelectedUntestedAndSlowNodes() {
-    let selected = ProxyNode(name: "Japan", region: "JP", latency: 80, isSelected: true)
+    let selected = ProxyNode(name: "Japan", region: "JP", latency: 320, isSelected: true)
+    let borderlineFast = ProxyNode(name: "LA Hysteria2", region: "US", latency: 399, isSelected: false)
     let untested = ProxyNode(name: "Singapore", region: "SG", latency: nil, isSelected: false)
-    let slow = ProxyNode(name: "US", region: "US", latency: 480, isSelected: false)
+    let slow = ProxyNode(name: "US", region: "US", latency: 400, isSelected: false)
     let group = ProxyNode(name: "Auto", region: "Proxy", latency: nil, isSelected: false, isGroup: true)
 
     #expect(ProxyNodeFilter.all.matches(selected))
@@ -188,6 +189,27 @@ import Testing
     #expect(!ProxyNodeFilter.untested.matches(group))
     #expect(ProxyNodeFilter.slow.matches(slow))
     #expect(!ProxyNodeFilter.slow.matches(selected))
+    #expect(!ProxyNodeFilter.slow.matches(borderlineFast))
+}
+
+@Test func proxyLatencyTierClassifiesEndToEndLatencyBoundaries() {
+    #expect(ProxyLatencyTier(latencyMilliseconds: nil) == nil)
+    #expect(ProxyLatencyTier(latencyMilliseconds: 180) == .fast)
+    #expect(ProxyLatencyTier(latencyMilliseconds: 399) == .fast)
+    #expect(ProxyLatencyTier(latencyMilliseconds: 400) == .moderate)
+    #expect(ProxyLatencyTier(latencyMilliseconds: 999) == .moderate)
+    #expect(ProxyLatencyTier(latencyMilliseconds: 1_000) == .slow)
+    #expect(ProxyLatencyTier(latencyMilliseconds: 1_850) == .slow)
+}
+
+@Test func proxiesGroupVisibilityHidesGlobalOutsideGlobalMode() {
+    let global = ProxyGroup(name: "GLOBAL", policy: "Selector", kind: .selector, nodes: [])
+    let selector = ProxyGroup(name: "节点选择", policy: "Selector", kind: .selector, nodes: [])
+
+    #expect(ProxiesGroupVisibilityPolicy.visibleGroups(from: [global, selector], mode: .rule).map(\.name) == ["节点选择"])
+    #expect(ProxiesGroupVisibilityPolicy.visibleGroups(from: [global, selector], mode: .direct).map(\.name) == ["节点选择"])
+    #expect(ProxiesGroupVisibilityPolicy.visibleGroups(from: [global, selector], mode: .global).map(\.name) == ["GLOBAL", "节点选择"])
+    #expect(ProxiesGroupVisibilityPolicy.visibleGroups(from: [global], mode: .rule).map(\.name) == ["GLOBAL"])
 }
 
 @Test func networkDiagnosticReportExplainsSystemTunnelEgress() {

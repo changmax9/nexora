@@ -168,6 +168,7 @@ public struct MenuBarPanelView: View {
                             .frame(width: 24, height: 24)
                     }
                 }
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
                 .disabled(store.isRuntimeTransitioning || isRefreshingNodes || store.isLatencyTesting)
                 .help(store.text(.delayTest))
@@ -189,6 +190,7 @@ public struct MenuBarPanelView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(palette.secondaryText)
                             .frame(width: 18, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(store.text(.clearSearch))
@@ -289,7 +291,7 @@ private struct MenuBarProxyRow: View {
                 if !node.isGroup {
                     Text(node.latency.map { "\($0) ms" } ?? "—")
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(latencyColor(palette: palette))
+                        .foregroundStyle(palette.latencyColor(for: node.latency))
                         .fixedSize()
                 }
             }
@@ -303,11 +305,5 @@ private struct MenuBarProxyRow: View {
         .accessibilityAddTraits(node.isSelected ? .isSelected : [])
         .onHover { isHovering = $0 }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isHovering)
-    }
-
-    private func latencyColor(palette: GlassPalette) -> Color {
-        guard let latency = node.latency else { return palette.tertiaryText }
-        if latency >= ProxyNodeFilter.slowLatencyThreshold { return .orange }
-        return colorScheme == .dark ? palette.green : Color(red: 0.14, green: 0.47, blue: 0.34)
     }
 }

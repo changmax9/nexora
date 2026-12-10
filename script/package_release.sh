@@ -49,6 +49,10 @@ if [[ ! -x "$APP_BUNDLE/Contents/Resources/mihomo" ]]; then
   echo "error: packaged app is missing the Mihomo core" >&2
   exit 1
 fi
+if [[ "$("$APP_BUNDLE/Contents/Resources/mihomo" -v)" != *"Mihomo Meta v1.19.34-nexora.1 "* ]]; then
+  echo "error: run script/build_patched_mihomo.sh before packaging" >&2
+  exit 1
+fi
 for asset in geoip.dat geoip.metadb geosite.dat ASN.mmdb; do
   if [[ ! -f "$APP_BUNDLE/Contents/Resources/GeoData/$asset" ]]; then
     echo "error: packaged app is missing GeoData/$asset" >&2
@@ -56,6 +60,10 @@ for asset in geoip.dat geoip.metadb geosite.dat ASN.mmdb; do
   fi
 done
 
+if [[ "$(find "$APP_BUNDLE/Contents/Resources/GeoData" -mindepth 1 | wc -l | tr -d ' ')" != 4 ]]; then
+  echo "error: unexpected file in packaged GeoData" >&2
+  exit 1
+fi
 /usr/bin/codesign --verify --deep --strict "$APP_BUNDLE"
 STAGING_DIR="$(mktemp -d "$DIST_DIR/dmg-stage.XXXXXX")"
 trap 'rm -rf "$STAGING_DIR"' EXIT

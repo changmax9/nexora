@@ -22,7 +22,7 @@ Enabling TUN registers the service. macOS may require approval in System Setting
 
 Configuration boundary and lifecycle regression tests cover denied approval, failed privileged startup, and return to an ordinary process. Application/helper/core signatures are checked during packaging. This Apple Development signed community build is not a notarized distribution release.
 
-Resolve the helper using the executable bundle URL, not argv[0], because launchd supplies a relative BundleProgram. TUN uses gVisor, and runtime errors identify route conflicts with existing tunnels.
+Resolve the helper using the executable bundle URL, not argv[0], because launchd supplies a relative BundleProgram. TUN uses Mihomo’s mixed stack, and runtime errors identify route conflicts with existing tunnels.
 
 ## Packaging
 

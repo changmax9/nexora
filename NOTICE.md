@@ -15,5 +15,4 @@ local development. They are not stored in this source repository.
 - License: see the upstream repository
 - Purpose: GeoIP, GeoSite, ASN, and metadata used by Mihomo rules
 
-The bootstrap scripts download unmodified release artifacts directly from
-their upstream GitHub releases.
+Nexora builds Mihomo from the upstream v1.19.34 commit with the security changes in script/patches/mihomo-v1.19.34-security.patch. The release includes its corresponding source archive. Geo databases are downloaded from upstream releases.

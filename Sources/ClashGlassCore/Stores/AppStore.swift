@@ -25,6 +25,7 @@ public final class AppStore {
     private let announcementDismissalStore: AnnouncementDismissalStore
     private let appVersionProvider: @Sendable () -> String?
     private let nowProvider: @Sendable () -> Date
+    private let launchAtLoginManager: any LaunchAtLoginManaging
     @ObservationIgnored private var lastSuccessfulAnnouncementFetch: Date?
     @ObservationIgnored private var isFetchingAnnouncement = false
     @ObservationIgnored private var fetchedAnnouncement: Announcement?
@@ -60,7 +61,14 @@ public final class AppStore {
     private var networkIdentityGeneration = 0
     private(set) var isRefreshingNetworkIdentity = false
     public private(set) var isRuntimeTransitioning = false
-    public var selectedSection: AppSection = .dashboard
+    public var selectedSection: AppSection = .dashboard {
+        didSet {
+            guard oldValue != selectedSection else { return }
+            updateLiveTelemetryForPresentation()
+        }
+    }
+    public private(set) var isMainWindowVisible = true
+    var isTrafficStreamActive: Bool { trafficStreamTask != nil }
     public var isCoreRunning = false { didSet { if oldValue != isCoreRunning { invalidateNetworkDiagnosis() } } }
     public var isStarted = false { didSet { if oldValue != isStarted { invalidateNetworkDiagnosis() } } }
     public var coreStatus: CoreRuntimeStatus = .stopped
@@ -122,6 +130,21 @@ public final class AppStore {
         blurStrength = GlassAppearance.defaultBlurStrength
     }
 
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try launchAtLoginManager.setEnabled(enabled)
+            launchAtLogin = launchAtLoginManager.isEnabled
+            lastErrorMessage = nil
+        } catch {
+            launchAtLogin = launchAtLoginManager.isEnabled
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func refreshLaunchAtLoginStatus() {
+        launchAtLogin = launchAtLoginManager.isEnabled
+    }
+
     private var latencyTestURLStorage = LatencyTestPlan.defaultTestURL
     public var latencyTestURL: String {
         get { latencyTestURLStorage }
@@ -139,6 +162,18 @@ public final class AppStore {
             userDefaults.set(latencyTestTimeoutMillisecondsStorage, forKey: "latencyTestTimeoutMilliseconds")
         }
     }
+    public var unifiedDelay = false {
+        didSet {
+            userDefaults.set(unifiedDelay, forKey: "unifiedDelay")
+        }
+    }
+    public var autoConnectOnLaunch = false {
+        didSet {
+            userDefaults.set(autoConnectOnLaunch, forKey: "autoConnectOnLaunch")
+        }
+    }
+    public private(set) var launchAtLogin = false
+    private var currentDNSListenPort: Int?
     public var httpPort = 7890 { didSet { if oldValue != httpPort { invalidateNetworkDiagnosis() } } }
     public var socksPort = 7891 { didSet { if oldValue != socksPort { invalidateNetworkDiagnosis() } } }
     public var selectedMode: OutboundMode = .rule { didSet { if oldValue != selectedMode { invalidateNetworkDiagnosis() } } }
@@ -148,6 +183,7 @@ public final class AppStore {
     public var configPath = "\(NSHomeDirectory())/.config/clash/config.yaml"
     public private(set) var managedProfiles: [ManagedProfile] = []
     public private(set) var isRefreshingProfileTrafficUsage = false
+    public private(set) var updatingSubscriptionProfileIDs: Set<ManagedProfile.ID> = []
     public private(set) var profileTrafficRefreshFailures: Set<ManagedProfile.ID> = []
     @ObservationIgnored private var lastQuotaCheck: [ManagedProfile.ID: Date] = [:]
     public private(set) var selectedManagedProfileID: ManagedProfile.ID?
@@ -213,13 +249,43 @@ public final class AppStore {
     private var transientErrorMessage: String?
     public var lastErrorMessage: String? {
         get { systemProxyErrorMessage ?? transientErrorMessage }
-        set { transientErrorMessage = newValue }
+        set {
+            if transientErrorMessage != newValue {
+                transientErrorMessage = newValue
+            }
+        }
     }
     public var errorAlertMessage: String? {
         if let systemProxyErrorMessage, systemProxyErrorMessage != acknowledgedSystemProxyError {
             return systemProxyErrorMessage
         }
         return transientErrorMessage
+    }
+
+    public func setMainWindowVisible(_ visible: Bool) {
+        guard isMainWindowVisible != visible else { return }
+        isMainWindowVisible = visible
+        updateLiveTelemetryForPresentation()
+    }
+
+    private var needsLiveTrafficStream: Bool {
+        isStarted && isMainWindowVisible && selectedSection == .dashboard
+    }
+
+    private func updateLiveTelemetryForPresentation() {
+        if needsLiveTrafficStream {
+            if trafficStreamTask == nil {
+                startTrafficStream()
+            }
+        } else {
+            stopTrafficStream()
+        }
+        guard isStarted, isMainWindowVisible else { return }
+        if selectedSection == .connections || selectedSection == .dashboard {
+            Task { [weak self] in
+                await self?.refreshConnections()
+            }
+        }
     }
 
     public func dismissErrorAlert() {
@@ -357,11 +423,13 @@ public final class AppStore {
             Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         },
         nowProvider: @escaping @Sendable () -> Date = Date.init,
+        launchAtLoginManager: any LaunchAtLoginManaging = SystemLaunchAtLoginManager(),
         userDefaults: UserDefaults = .standard,
         automaticallyMonitorsRuntime: Bool = true
     ) {
         self.automaticallyMonitorsRuntime = automaticallyMonitorsRuntime
         self.userDefaults = userDefaults
+        self.launchAtLoginManager = launchAtLoginManager
         self.coreService = coreService
         self.apiService = apiService
         self.systemProxyService = systemProxyService
@@ -403,6 +471,9 @@ public final class AppStore {
                 userDefaults.integer(forKey: "latencyTestTimeoutMilliseconds")
             )
         }
+        unifiedDelay = userDefaults.bool(forKey: "unifiedDelay")
+        autoConnectOnLaunch = userDefaults.bool(forKey: "autoConnectOnLaunch")
+        launchAtLogin = launchAtLoginManager.isEnabled
         controllerURL = apiService.requestBuilder.baseURL
         controllerSecret = apiService.requestBuilder.secret
         configPath = profileRepository.runtimeConfigURL.path
@@ -526,12 +597,14 @@ public final class AppStore {
             guard !Task.isCancelled else { return }
             guard let url = profile.subscriptionURL else { continue }
             let cachedQuota = profile.trafficUsage
-            let lastCheck = lastQuotaCheck[profile.id] ?? (cachedQuota?.source == .subscription ? cachedQuota?.updatedAt : nil)
+            let previousCheck = lastQuotaCheck[profile.id]
+            let lastCheck = previousCheck ?? (cachedQuota?.source == .subscription ? cachedQuota?.updatedAt : nil)
             if ifStale, let lastCheck, (0..<900).contains(nowProvider().timeIntervalSince(lastCheck)) { continue }
             do {
                 let usage = try await downloader.trafficUsage(from: url)
                 try Task.checkCancellation()
-                guard let index = managedProfiles.firstIndex(where: { $0.id == profile.id }) else { continue }
+                guard lastQuotaCheck[profile.id] == previousCheck,
+                      let index = managedProfiles.firstIndex(where: { $0.id == profile.id }) else { continue }
                 lastQuotaCheck[profile.id] = nowProvider()
                 guard let usage else {
                     profileTrafficRefreshFailures.insert(profile.id)
@@ -546,11 +619,153 @@ public final class AppStore {
             } catch {
                 // Keep the last provider snapshot when offline or when a profile was deleted.
                 guard !Task.isCancelled else { return }
-                if managedProfiles.contains(where: { $0.id == profile.id }) {
+                if lastQuotaCheck[profile.id] == previousCheck, managedProfiles.contains(where: { $0.id == profile.id }) {
                     lastQuotaCheck[profile.id] = nowProvider()
                     profileTrafficRefreshFailures.insert(profile.id)
                 }
             }
+        }
+    }
+
+    @discardableResult
+    public func updateManagedProfileSubscription(
+        _ id: ManagedProfile.ID,
+        downloader: ManagedProfileDownloader = ManagedProfileDownloader()
+    ) async -> Bool {
+        guard updatingSubscriptionProfileIDs.insert(id).inserted else { return false }
+        defer { updatingSubscriptionProfileIDs.remove(id) }
+        return await updateSubscription(id, downloader: downloader)
+    }
+
+    private func updateSubscription(_ id: ManagedProfile.ID, downloader: ManagedProfileDownloader) async -> Bool {
+        guard let sourceURL = managedProfiles.first(where: { $0.id == id })?.subscriptionURL else { return false }
+        do {
+            let download = try await downloader.download(from: sourceURL)
+            try Task.checkCancellation()
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let fileURL = directory.appendingPathComponent("config.yaml")
+            try download.data.write(to: fileURL, options: .atomic)
+
+            await beginRuntimeTransition()
+            defer { endRuntimeTransition() }
+            try Task.checkCancellation()
+
+            guard let current = managedProfiles.first(where: { $0.id == id }) else {
+                throw ManagedProfileError.profileNotFound
+            }
+            if case let .failure(message) = await validateProfileConfiguration(at: fileURL) {
+                throw ManagedProfileError.validationFailed(message)
+            }
+            _ = try MihomoConfigurationInspector.inspect(url: fileURL)
+            try Task.checkCancellation()
+
+            let changed = !FileManager.default.contentsEqual(atPath: fileURL.path, andPath: current.managedConfigURL.path)
+            let isCurrent = id == selectedManagedProfileID
+            let reloadCore = isCurrent && changed && (isCoreRunning || coreService.isProcessRunning)
+            func saveDownload() throws {
+                try profileRepository.saveSubscriptionUpdate(
+                    id, data: download.data, configurationChanged: changed, trafficUsage: download.trafficUsage
+                )
+            }
+
+            if reloadCore {
+                if !routingOverrides.isEmpty {
+                    try await validateRoutingChanges(routingOverrides, sourceURL: fileURL)
+                }
+                try await replaceRunningSubscription(current, candidate: fileURL, commit: saveDownload)
+            } else {
+                try saveDownload()
+            }
+            reloadManagedProfiles()
+            if isCurrent && changed {
+                reloadRoutingOverrides()
+                if !reloadCore {
+                    proxyGroups = []
+                    synchronizeConfiguration(from: current.managedConfigURL)
+                }
+            }
+            profileValidationStates[id] = .valid()
+            if download.trafficUsage != nil {
+                profileTrafficRefreshFailures.remove(id)
+                lastQuotaCheck[id] = nowProvider()
+            }
+            lastErrorMessage = nil
+            return true
+        } catch is CancellationError {
+            return false
+        } catch let error as ManagedProfileDownloadError {
+            lastErrorMessage = error.message(language: language)
+            return false
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func updateAllManagedProfileSubscriptions(
+        downloader: ManagedProfileDownloader = ManagedProfileDownloader()
+    ) async {
+        guard updatingSubscriptionProfileIDs.isEmpty else { return }
+        let profiles = managedProfiles.filter { $0.subscriptionURL != nil }
+        let ids = Set(profiles.map(\.id))
+        updatingSubscriptionProfileIDs.formUnion(ids)
+        defer { updatingSubscriptionProfileIDs.subtract(ids) }
+
+        var failures: [String] = []
+        for profile in profiles {
+            guard !Task.isCancelled else { return }
+            if !(await updateSubscription(profile.id, downloader: downloader)), let message = lastErrorMessage {
+                failures.append("\(profile.name): \(message)")
+            }
+        }
+        if !failures.isEmpty { lastErrorMessage = failures.joined(separator: "\n") }
+    }
+
+    private func replaceRunningSubscription(
+        _ current: ManagedProfile, candidate: URL, commit: () throws -> Void
+    ) async throws {
+        let wasStarted = isStarted
+        let mode = selectedMode
+        let tun = isTunEnabled
+        let wasPrivileged = coreService.isPrivilegedRunning
+        let systemProxy = isSystemProxyEnabled
+
+        func stop() async -> Bool {
+            if isStarted { return await stopRuntime(userInitiated: true, refreshIdentity: false) }
+            return await stopControllerOnly(userInitiated: true)
+        }
+
+        func start(from source: URL) async -> Bool {
+            stagedOutboundMode = mode
+            stagedTunEnabled = tun
+            proxyGroups = []
+            connections = []
+            if wasStarted {
+                return await startRuntime(configPath: configPath, sourceURL: source, useSystemProxy: systemProxy)
+            }
+            // A TUN preference staged for the next connection must not elevate a controller-only reload.
+            guard await ensureControllerAvailable(configPath: configPath, sourceURL: source, privilegedTUN: wasPrivileged),
+                  await applyOutboundModeToController(mode) else { return false }
+            await fetchProxies()
+            return lastErrorMessage == nil
+        }
+
+        guard await stop() else { throw ManagedProfileError.validationFailed(lastErrorMessage ?? text(.invalid)) }
+        do {
+            // The original file stays in place until the candidate has a working controller.
+            guard await start(from: candidate) else {
+                throw ManagedProfileError.validationFailed(lastErrorMessage ?? text(.invalid))
+            }
+            try commit()
+        } catch {
+            guard await stop(), await start(from: current.managedConfigURL) else {
+                let messages = [error.localizedDescription, lastErrorMessage].compactMap { $0 }
+                throw ManagedProfileError.validationFailed(messages.joined(separator: "\n"))
+            }
+            throw error
         }
     }
 
@@ -879,11 +1094,11 @@ public final class AppStore {
         }
     }
 
-    private func startRuntime(configPath: String) async -> Bool {
+    private func startRuntime(configPath: String, sourceURL: URL? = nil, useSystemProxy: Bool = true) async -> Bool {
         runtimeGeneration += 1
         let requestedMode = stagedOutboundMode
         let requestedTun = stagedTunEnabled
-        guard await ensureControllerAvailable(configPath: configPath) else {
+        guard await ensureControllerAvailable(configPath: configPath, sourceURL: sourceURL) else {
             return false
         }
         if let requestedMode,
@@ -904,7 +1119,11 @@ public final class AppStore {
         runtimeTickCount = 0
         latestUploadBytesPerSecond = 0
         latestDownloadBytesPerSecond = 0
-        startTrafficStream()
+        if needsLiveTrafficStream {
+            startTrafficStream()
+        } else {
+            stopTrafficStream()
+        }
         await refreshRuntimeConfiguration()
         await fetchProxies()
         await refreshConnections()
@@ -912,8 +1131,8 @@ public final class AppStore {
             handleCoreFailure(coreService.status.failureMessage ?? "Mihomo exited unexpectedly.")
             return false
         }
-        await applySystemProxy(enabled: true)
-        guard isSystemProxyEnabled, systemProxyErrorMessage == nil else {
+        if useSystemProxy { await applySystemProxy(enabled: true) }
+        guard isSystemProxyEnabled == useSystemProxy, systemProxyErrorMessage == nil else {
             let failure = lastErrorMessage ?? "Could not apply system proxy settings."
             await stopRuntime(userInitiated: false)
             lastErrorMessage = failure
@@ -962,9 +1181,10 @@ public final class AppStore {
             }
             await fetchProxies()
         case .restartActiveRuntime:
+            let wasSystemProxyEnabled = isSystemProxyEnabled
             stagedOutboundMode = activeMode
-            guard await stopRuntime(userInitiated: true) else { return }
-            _ = await startRuntime(configPath: configPath)
+            guard await stopRuntime(userInitiated: true, refreshIdentity: false) else { return }
+            _ = await startRuntime(configPath: configPath, useSystemProxy: wasSystemProxyEnabled)
         }
     }
 
@@ -991,7 +1211,7 @@ public final class AppStore {
 
     public func resumeRuntimeAfterWake() async {
         if !isRuntimeTransitioning, isCoreRunning || isStarted {
-            if isStarted { startTrafficStream() }
+            if needsLiveTrafficStream { startTrafficStream() }
             runtimeTickCount = 9
             await runtimeTick()
         }
@@ -1005,8 +1225,9 @@ public final class AppStore {
 
     private func reconcilePrimaryNetwork(afterWake: Bool) async {
         await beginRuntimeTransition()
+        let previousPath = lastPrimaryPath
         let path = systemProxyService.primaryNetwork()
-        let changed = path != lastPrimaryPath
+        let changed = path != previousPath
         if changed {
             lastPrimaryPath = path
             identityRouteRevision += 1
@@ -1018,8 +1239,123 @@ public final class AppStore {
             await applySystemProxy(enabled: true)
             retryProxyMigration = systemProxyErrorMessage != nil
         }
+        let shouldResetSessions = isCoreRunning
+            && coreService.isProcessRunning
+            && PrimaryNetworkPath.requiresCoreSessionReset(
+                from: previousPath,
+                to: path,
+                afterWake: afterWake
+            )
+        if shouldResetSessions {
+            await resetCoreSessionsAfterNetworkChange()
+        }
         endRuntimeTransition()
         if changed || afterWake { await refreshNetworkIdentity() }
+    }
+
+    private func resetCoreSessionsAfterNetworkChange() async {
+        let desiredMode = confirmedOutboundMode
+        let desiredTun = isTunEnabled
+        let wasStarted = isStarted
+        let previousLastError = lastErrorMessage
+        let previousSelectorNodes = proxyGroups.reduce(into: [String: String]()) { result, group in
+            guard group.kind == .selector,
+                  let selected = group.nodes.first(where: \.isSelected)?.name else {
+                return
+            }
+            result[group.name] = selected
+        }
+        let hadTrafficStream = needsLiveTrafficStream
+        stopTrafficStream()
+
+        do {
+            _ = try await apiService.data(for: .restartCore)
+        } catch {
+            // Fall back to flushing active connections when a controller does not
+            // support in-place restart (e.g., an older core binary or test stub).
+            _ = try? await apiService.data(for: .closeAllConnections)
+            connections.removeAll()
+            if isStarted, hadTrafficStream {
+                startTrafficStream()
+            }
+            return
+        }
+
+        // Mihomo replies to POST /restart before execve() tears down its previous
+        // listener. Wait briefly so waitForController() observes the fresh process.
+        try? await Task.sleep(for: .milliseconds(150))
+        guard await waitForController() else {
+            if !coreService.isProcessRunning {
+                handleCoreFailure(coreService.status.failureMessage ?? "Mihomo exited unexpectedly.")
+            } else if isStarted, hadTrafficStream {
+                startTrafficStream()
+            }
+            return
+        }
+
+        consecutiveControllerFailures = 0
+        connections.removeAll()
+        if coreService.isPrivilegedRunning {
+            // In-place POST /restart resets Mihomo's fake-ip table; clear stale
+            // macOS mDNSResponder entries once the restarted controller is live.
+            await coreService.flushTUNDNSCache()
+        }
+
+        var selectionsToRestore = previousSelectorNodes
+        if let profileID = selectedManagedProfileID,
+           let saved = try? proxySelectionRepository.selections(profileID: profileID) {
+            for (selector, node) in saved {
+                selectionsToRestore[selector] = node
+            }
+        }
+
+        func applyPostRestartState() async {
+            if let data = try? await apiService.data(for: .configs),
+               let runtime = try? MihomoAPIDecoder.runtimeConfig(from: data) {
+                if runtime.mode != desiredMode,
+                   case let .success(effectiveMode) = await requestOutboundModeFromController(desiredMode) {
+                    confirmedOutboundMode = effectiveMode
+                    if stagedOutboundMode == nil {
+                        selectedMode = effectiveMode
+                    }
+                }
+                if wasStarted, !coreService.isPrivilegedRunning, runtime.tunEnabled != desiredTun {
+                    _ = await applyTunToController(desiredTun)
+                }
+            }
+            for (selector, node) in selectionsToRestore {
+                _ = try? await apiService.data(for: .changeProxy(group: selector, proxy: node))
+            }
+        }
+
+        await applyPostRestartState()
+        // If the first restore raced with execve(), confirm selections and retry once.
+        if !selectionsToRestore.isEmpty,
+           let checkData = try? await apiService.data(for: .proxies),
+           let checkGroups = try? MihomoAPIDecoder.proxyGroups(from: checkData) {
+            let needsRetry = selectionsToRestore.contains { selector, expectedNode in
+                guard let group = checkGroups.first(where: { $0.name == selector }) else { return false }
+                return group.nodes.first(where: \.isSelected)?.name != expectedNode
+            }
+            if needsRetry {
+                try? await Task.sleep(for: .milliseconds(250))
+                if await waitForController() {
+                    await applyPostRestartState()
+                }
+            }
+        }
+
+        await refreshRuntimeConfiguration()
+        await fetchProxies()
+        if isStarted {
+            await refreshConnections()
+            if needsLiveTrafficStream {
+                startTrafficStream()
+            }
+        }
+        if systemProxyErrorMessage != nil, lastErrorMessage == nil {
+            lastErrorMessage = previousLastError
+        }
     }
 
     public func toggleSystemProxy(service: String? = nil) async {
@@ -1093,20 +1429,21 @@ public final class AppStore {
 
     private func setTunDuringTransition(_ enabled: Bool) async {
         let previousValue = isTunEnabled
+        let wasSystemProxyEnabled = isSystemProxyEnabled
         if isStarted, coreService.supportsPrivilegedTUN, enabled != previousValue {
             if enabled {
                 do { try coreService.authorizeTUN() }
                 catch { lastErrorMessage = error.localizedDescription; return }
             }
-            guard await stopRuntime(userInitiated: true) else { return }
+            guard await stopRuntime(userInitiated: true, refreshIdentity: false) else { return }
             stagedTunEnabled = enabled
             isTunEnabled = enabled
-            if !(await startRuntime(configPath: configPath)) {
+            if !(await startRuntime(configPath: configPath, useSystemProxy: wasSystemProxyEnabled)) {
                 let failure = lastErrorMessage ?? "TUN could not start."
                 guard await stopControllerOnly(userInitiated: true) else { return }
                 stagedTunEnabled = previousValue
                 isTunEnabled = previousValue
-                _ = await startRuntime(configPath: configPath)
+                _ = await startRuntime(configPath: configPath, useSystemProxy: wasSystemProxyEnabled)
                 lastErrorMessage = failure
             }
             return
@@ -1169,7 +1506,7 @@ public final class AppStore {
                     )
                 }
             }
-            _ = try await apiService.data(for: .closeAllConnections)
+            try await closeAffectedConnections(for: targetGroups)
             let confirmation = try await apiService.data(for: .proxies)
             let confirmedGroups = try MihomoAPIDecoder.proxyGroups(from: confirmation)
             guard targetGroups.allSatisfy({ target in
@@ -1192,6 +1529,34 @@ public final class AppStore {
             lastErrorMessage = message
             if isStarted { await refreshNetworkIdentity() }
             return .failure(error)
+        }
+    }
+
+    private func closeAffectedConnections(for targetGroups: [String]) async throws {
+        let plan: ProxyConnectionClosePlan
+        if let data = try? await apiService.data(for: .connections),
+           let snapshot = try? MihomoAPIDecoder.connectionsSnapshot(from: data) {
+            plan = ProxyConnectionClosePlan.plan(entries: snapshot.entries, targetGroups: targetGroups)
+        } else {
+            plan = .closeAll
+        }
+        switch plan {
+        case .none:
+            return
+        case .closeAll:
+            _ = try await apiService.data(for: .closeAllConnections)
+        case let .closeSpecific(ids):
+            var firstError: Error?
+            for id in ids {
+                do {
+                    _ = try await apiService.data(for: .closeConnection(id: id))
+                } catch {
+                    firstError = firstError ?? error
+                }
+            }
+            if let firstError {
+                throw firstError
+            }
         }
     }
 
@@ -1243,12 +1608,14 @@ public final class AppStore {
             )
             successfulNodeNames.formUnion(delays.keys)
             if !delays.isEmpty {
+                let measuredAt = nowProvider()
                 var updatedGroups = proxyGroups
                 for groupIndex in updatedGroups.indices {
                     for nodeIndex in updatedGroups[groupIndex].nodes.indices {
                         let nodeName = updatedGroups[groupIndex].nodes[nodeIndex].name
                         if let latency = delays[nodeName] {
                             updatedGroups[groupIndex].nodes[nodeIndex].latency = latency
+                            updatedGroups[groupIndex].nodes[nodeIndex].latencyMeasuredAt = measuredAt
                         }
                     }
                 }
@@ -1412,12 +1779,21 @@ public final class AppStore {
             await reconcilePrimaryNetwork(afterWake: false)
             guard generation == runtimeGeneration, !isRuntimeTransitioning, isStarted else { return }
         }
-        advanceSpeedGraph()
-        if runtimeTickCount.isMultiple(of: 4) {
-            await refreshConnections()
+        if isMainWindowVisible, selectedSection == .dashboard {
+            advanceSpeedGraph()
+        }
+        if isMainWindowVisible {
+            let connectionsCadence: Int? = switch selectedSection {
+            case .connections: 4
+            case .dashboard: 12
+            default: nil
+            }
+            if let cadence = connectionsCadence, runtimeTickCount.isMultiple(of: cadence) {
+                await refreshConnections()
+            }
         }
         guard generation == runtimeGeneration, !isRuntimeTransitioning, isStarted else { return }
-        if runtimeTickCount.isMultiple(of: 10) {
+        if isMainWindowVisible, runtimeTickCount.isMultiple(of: 30) {
             await refreshRuntimeConfiguration()
         }
     }
@@ -1483,16 +1859,25 @@ public final class AppStore {
                 selectedProfileProxyGroups
                     .flatMap(\.nodes)
                     .compactMap { node in
-                        node.latency.map { (node.name, $0) }
+                        node.latency.map { (node.name, (delay: $0, measuredAt: node.latencyMeasuredAt)) }
                     },
                 uniquingKeysWith: { current, _ in current }
             )
             var groups = try MihomoAPIDecoder.proxyGroups(from: data, providerData: providerData)
             for groupIndex in groups.indices {
                 for nodeIndex in groups[groupIndex].nodes.indices {
-                    let nodeName = groups[groupIndex].nodes[nodeIndex].name
-                    groups[groupIndex].nodes[nodeIndex].latency = measuredLatencies[nodeName]
-                        ?? groups[groupIndex].nodes[nodeIndex].latency
+                    let node = groups[groupIndex].nodes[nodeIndex]
+                    if let cached = measuredLatencies[node.name] {
+                        let hasNewerHistory: Bool = if let freshDate = node.latencyMeasuredAt, node.latency != nil {
+                            cached.measuredAt.map { freshDate > $0 } ?? true
+                        } else {
+                            false
+                        }
+                        if !hasNewerHistory {
+                            groups[groupIndex].nodes[nodeIndex].latency = cached.delay
+                            groups[groupIndex].nodes[nodeIndex].latencyMeasuredAt = cached.measuredAt
+                        }
+                    }
                 }
             }
             proxyGroups = groups
@@ -1515,10 +1900,10 @@ public final class AppStore {
             )
             let upload = Self.trafficAmount(trafficUsageTotals.uploadBytes)
             let download = Self.trafficAmount(trafficUsageTotals.downloadBytes)
-            uploadTotalText = upload.value
-            uploadTrafficUnit = upload.unit
-            downloadTotalText = download.value
-            downloadTrafficUnit = download.unit
+            if uploadTotalText != upload.value { uploadTotalText = upload.value }
+            if uploadTrafficUnit != upload.unit { uploadTrafficUnit = upload.unit }
+            if downloadTotalText != download.value { downloadTotalText = download.value }
+            if downloadTrafficUnit != download.unit { downloadTrafficUnit = download.unit }
             lastErrorMessage = nil
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -1538,8 +1923,10 @@ public final class AppStore {
             let snapshot = try MihomoAPIDecoder.traffic(from: data)
             latestUploadBytesPerSecond = snapshot.up
             latestDownloadBytesPerSecond = snapshot.down
-            uploadSpeedText = Self.speedText(snapshot.up)
-            downloadSpeedText = Self.speedText(snapshot.down)
+            let nextUploadSpeedText = Self.speedText(snapshot.up)
+            if uploadSpeedText != nextUploadSpeedText { uploadSpeedText = nextUploadSpeedText }
+            let nextDownloadSpeedText = Self.speedText(snapshot.down)
+            if downloadSpeedText != nextDownloadSpeedText { downloadSpeedText = nextDownloadSpeedText }
             if appendSample {
                 appendSpeedSample(up: snapshot.up, down: snapshot.down)
             }
@@ -1608,7 +1995,10 @@ public final class AppStore {
         guard automaticallyMonitorsRuntime, needsRuntimeMonitor, runtimeMonitorTask == nil else { return }
         runtimeMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(500)) }
+                let interval: Duration = self?.isMainWindowVisible == false
+                    ? .milliseconds(1000)
+                    : .milliseconds(500)
+                do { try await Task.sleep(for: interval) }
                 catch { return }
                 guard let self else { return }
                 guard self.needsRuntimeMonitor else {
@@ -1904,6 +2294,9 @@ public final class AppStore {
 
     private func appendSpeedSample(up: Int, down: Int) {
         let sample = min(1.0, Double(max(up, down)) / 1_000_000)
+        if sample == 0, speedSamples.count == 28, speedSamples.allSatisfy({ $0 == 0 }) {
+            return
+        }
         speedSamples.append(sample)
         if speedSamples.count > 28 {
             speedSamples.removeFirst(speedSamples.count - 28)
@@ -1923,10 +2316,10 @@ public final class AppStore {
         let generation = runtimeGeneration
         trafficStreamTask = Task { [weak self] in
             var retryMilliseconds = 350
-            while !Task.isCancelled, self?.isStarted == true {
+            while !Task.isCancelled, self?.needsLiveTrafficStream == true {
                 do {
                     for try await data in service.lineDataStream(for: .traffic) {
-                        guard !Task.isCancelled, let self, self.isStarted,
+                        guard !Task.isCancelled, let self, self.needsLiveTrafficStream,
                               generation == self.runtimeGeneration else {
                             return
                         }
@@ -1939,7 +2332,7 @@ public final class AppStore {
                     }
                 }
                 // An empty successful response also needs backoff, or EOF creates a tight loop.
-                guard !Task.isCancelled, self?.isStarted == true,
+                guard !Task.isCancelled, self?.needsLiveTrafficStream == true,
                       self?.runtimeGeneration == generation else { return }
                 do { try await Task.sleep(for: .milliseconds(retryMilliseconds)) }
                 catch { return }
@@ -1974,11 +2367,13 @@ public final class AppStore {
         guard profile.id != selectedManagedProfileID else { return true }
         let wasStarted = isStarted
         let wasCoreRunning = isCoreRunning || coreService.isProcessRunning
+        let wasTunEnabled = isTunEnabled
+        let wasSystemProxyEnabled = isSystemProxyEnabled
         do {
             // Check the source before taking down a working connection.
             _ = try MihomoConfigurationInspector.inspect(url: profile.managedConfigURL)
             if wasStarted {
-                guard await stopRuntime(userInitiated: true) else { return false }
+                guard await stopRuntime(userInitiated: true, refreshIdentity: false) else { return false }
             } else if wasCoreRunning {
                 guard await stopControllerOnly(userInitiated: true) else { return false }
             }
@@ -1986,7 +2381,7 @@ public final class AppStore {
             reloadManagedProfiles()
             reloadRoutingOverrides()
             stagedOutboundMode = nil
-            stagedTunEnabled = nil
+            stagedTunEnabled = wasStarted && wasTunEnabled ? true : nil
             proxyGroups = []
             menuBarPreferredGroupName = nil
             connections = []
@@ -1994,7 +2389,10 @@ public final class AppStore {
             synchronizeConfiguration(from: profile.managedConfigURL)
             lastErrorMessage = nil
             if wasStarted {
-                return await startRuntime(configPath: configPath)
+                return await startRuntime(
+                    configPath: configPath,
+                    useSystemProxy: wasSystemProxyEnabled
+                )
             }
             if wasCoreRunning {
                 guard await ensureControllerAvailable(configPath: configPath) else { return false }
@@ -2133,19 +2531,23 @@ public final class AppStore {
             allowsConnectionProcessLookup = settings.allowsProcessLookup
             httpPort = settings.httpPort
             socksPort = settings.socksPort
-            selectedMode = settings.mode
+            selectedMode = stagedOutboundMode ?? settings.mode
             confirmedOutboundMode = settings.mode
-            isTunEnabled = settings.tunEnabled
+            isTunEnabled = stagedTunEnabled ?? settings.tunEnabled
             var controllerComponents = URLComponents()
             controllerComponents.scheme = "http"
-            controllerComponents.host = settings.controllerHost.contains(":")
-                ? "[\(settings.controllerHost)]" : settings.controllerHost
+            let normalizedHost = settings.controllerHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let safeHost = ["127.0.0.1", "::1", "localhost"].contains(normalizedHost)
+                ? normalizedHost
+                : "127.0.0.1"
+            controllerComponents.host = safeHost.contains(":")
+                ? "[\(safeHost)]" : safeHost
             controllerComponents.port = settings.controllerPort
             guard let configurationControllerURL = controllerComponents.url else {
                 throw ManagedProfileError.validationFailed("Invalid controller address in the selected configuration.")
             }
             controllerURL = configurationControllerURL
-            controllerSecret = settings.secret
+            controllerSecret = nil
             apiService = MihomoAPIService(
                 requestBuilder: MihomoAPIRequest(baseURL: controllerURL, secret: controllerSecret),
                 session: apiService.session
@@ -2159,6 +2561,7 @@ public final class AppStore {
         configPath = prepared.configURL.path
         httpPort = prepared.mixedPort
         socksPort = prepared.mixedPort
+        currentDNSListenPort = prepared.dnsListenPort
         controllerURL = prepared.controllerURL
         controllerSecret = prepared.controllerSecret
         apiService = MihomoAPIService(
@@ -2177,7 +2580,9 @@ public final class AppStore {
     }
 
     @discardableResult
-    private func ensureControllerAvailable(configPath: String) async -> Bool {
+    private func ensureControllerAvailable(
+        configPath: String, sourceURL: URL? = nil, privilegedTUN: Bool? = nil
+    ) async -> Bool {
         do {
             try loadSystemProxyRecoveryIfNeeded()
         } catch {
@@ -2187,7 +2592,7 @@ public final class AppStore {
         if !coreService.isProcessRunning, previousSystemProxySnapshot != nil {
             guard restorePreviousSystemProxy() else { return false }
         }
-        let wantsPrivilegedTUN = (stagedTunEnabled ?? isTunEnabled) && coreService.supportsPrivilegedTUN
+        let wantsPrivilegedTUN = (privilegedTUN ?? stagedTunEnabled ?? isTunEnabled) && coreService.supportsPrivilegedTUN
         if wantsPrivilegedTUN, !coreService.isPrivilegedRunning {
             do { try coreService.authorizeTUN() }
             catch { lastErrorMessage = error.localizedDescription; return false }
@@ -2209,20 +2614,16 @@ public final class AppStore {
 
         runtimeGeneration += 1
 
+        let preparedRuntime: PreparedRuntimeConfiguration
         do {
-            let sourceURL: URL
-            if let selectedManagedProfile {
-                sourceURL = selectedManagedProfile.managedConfigURL
-            } else {
-                sourceURL = URL(fileURLWithPath: configPath)
-            }
-            let prepared = try runtimeConfigurationPreparer.prepare(
-                sourceURL: sourceURL,
+            preparedRuntime = try runtimeConfigurationPreparer.prepare(
+                sourceURL: sourceURL ?? selectedManagedProfile?.managedConfigURL ?? URL(fileURLWithPath: configPath),
                 runtimeDirectoryURL: profileRepository.runtimeDirectoryURL,
                 routingOverrides: routingOverrides,
-                privilegedTUN: wantsPrivilegedTUN
+                privilegedTUN: wantsPrivilegedTUN,
+                unifiedDelay: unifiedDelay
             )
-            applyPreparedRuntimeConfiguration(prepared)
+            applyPreparedRuntimeConfiguration(preparedRuntime)
         } catch {
             handleCoreFailure(error.localizedDescription)
             return false
@@ -2231,7 +2632,8 @@ public final class AppStore {
         await coreService.start(
             configPath: self.configPath,
             runtimeDirectoryURL: profileRepository.runtimeDirectoryURL,
-            useTUN: wantsPrivilegedTUN
+            useTUN: wantsPrivilegedTUN,
+            privilegedConfigurationData: preparedRuntime.privilegedConfigurationData
         )
         coreStatus = coreService.status
         guard coreStatus == .starting else {
@@ -2261,6 +2663,11 @@ public final class AppStore {
         isCoreRunning = true
         isStarted = false
         consecutiveControllerFailures = 0
+        if wantsPrivilegedTUN {
+            // Flush macOS DNS caches once the privileged TUN controller is verified live
+            // so stale fake-IPs are cleared without racing helper startup.
+            await coreService.flushTUNDNSCache()
+        }
         startRuntimeMonitorIfNeeded()
         await restoreSavedProxySelections()
         guard coreService.isProcessRunning else {
@@ -2271,16 +2678,17 @@ public final class AppStore {
         return true
     }
 
-    private func validateRoutingChanges(_ overrides: [RoutingOverride]) async throws {
+    private func validateRoutingChanges(_ overrides: [RoutingOverride], sourceURL: URL? = nil) async throws {
         guard isCoreRunning, let profile = selectedManagedProfile else { return }
         let stagingURL = profileRepository.rootURL
             .appendingPathComponent(".routing-preview-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: stagingURL) }
         let prepared = try runtimeConfigurationPreparer.prepare(
-            sourceURL: profile.managedConfigURL,
+            sourceURL: sourceURL ?? profile.managedConfigURL,
             runtimeDirectoryURL: stagingURL,
             routingOverrides: overrides,
-            privilegedTUN: coreService.isPrivilegedRunning
+            privilegedTUN: coreService.isPrivilegedRunning,
+            unifiedDelay: unifiedDelay
         )
         try Task.checkCancellation()
         if case let .failure(message) = await coreService.validateConfig(
@@ -2294,16 +2702,20 @@ public final class AppStore {
     private func restartRuntimeForRoutingChangesIfNeeded() async throws {
         let wasStarted = isStarted
         let wasControllerRunning = isCoreRunning
+        let wasSystemProxyEnabled = isSystemProxyEnabled
         let activeMode = selectedMode
         guard wasControllerRunning else {
             return
         }
+        if await tryHotReloadRoutingChanges(activeMode: activeMode, wasStarted: wasStarted) {
+            return
+        }
         if wasStarted {
             stagedOutboundMode = activeMode
-            guard await stopRuntime(userInitiated: true) else {
+            guard await stopRuntime(userInitiated: true, refreshIdentity: false) else {
                 throw RoutingRuntimeError.restartFailed(lastErrorMessage ?? "Could not restore the system proxy.")
             }
-            if !(await startRuntime(configPath: configPath)) {
+            if !(await startRuntime(configPath: configPath, useSystemProxy: wasSystemProxyEnabled)) {
                 throw RoutingRuntimeError.restartFailed(
                     lastErrorMessage ?? "Mihomo did not restart with the new routing rules."
                 )
@@ -2327,6 +2739,53 @@ public final class AppStore {
         }
     }
 
+    private func tryHotReloadRoutingChanges(activeMode: OutboundMode, wasStarted: Bool) async -> Bool {
+        guard !coreService.isPrivilegedRunning,
+              !isTunEnabled,
+              coreService.isProcessRunning,
+              let controllerPort = controllerURL.port,
+              let sourceURL = selectedManagedProfile?.managedConfigURL else {
+            return false
+        }
+        let runtimeConfigURL = profileRepository.runtimeConfigURL
+        let previousConfigData = try? Data(contentsOf: runtimeConfigURL)
+        do {
+            let prepared = try runtimeConfigurationPreparer.prepareForHotReload(
+                sourceURL: sourceURL,
+                runtimeDirectoryURL: profileRepository.runtimeDirectoryURL,
+                routingOverrides: routingOverrides,
+                mixedPort: httpPort,
+                controllerPort: controllerPort,
+                dnsListenPort: currentDNSListenPort,
+                controllerSecret: controllerSecret,
+                unifiedDelay: unifiedDelay
+            )
+            let reloaded = try await apiService.reloadConfig(path: prepared.configURL.path, force: true)
+            guard reloaded else {
+                if let previousConfigData {
+                    try? previousConfigData.write(to: runtimeConfigURL, options: .atomic)
+                }
+                return false
+            }
+            applyPreparedRuntimeConfiguration(prepared)
+            if confirmedOutboundMode != activeMode {
+                _ = await applyOutboundModeToController(activeMode)
+            }
+            await restoreSavedProxySelections()
+            await fetchProxies()
+            if wasStarted {
+                await refreshConnections()
+            }
+            lastErrorMessage = nil
+            return true
+        } catch {
+            if let previousConfigData {
+                try? previousConfigData.write(to: runtimeConfigURL, options: .atomic)
+            }
+            return false
+        }
+    }
+
     private func restoreSavedProxySelections() async {
         guard let profileID = selectedManagedProfileID,
               let selections = try? proxySelectionRepository.selections(profileID: profileID) else {
@@ -2338,7 +2797,7 @@ public final class AppStore {
     }
 
     @discardableResult
-    private func stopRuntime(userInitiated: Bool) async -> Bool {
+    private func stopRuntime(userInitiated: Bool, refreshIdentity: Bool = true) async -> Bool {
         guard restorePreviousSystemProxy() else { return false }
         runtimeGeneration += 1
         stagedOutboundMode = stagedOutboundMode ?? confirmedOutboundMode
@@ -2354,7 +2813,9 @@ public final class AppStore {
         uploadSpeedText = "0B/s"
         downloadSpeedText = "0B/s"
         speedSamples = Array(repeating: 0, count: 28)
-        await refreshNetworkIdentity()
+        if refreshIdentity {
+            await refreshNetworkIdentity()
+        }
         return true
     }
 

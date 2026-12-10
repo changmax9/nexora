@@ -184,7 +184,6 @@ private struct NetworkSpeedCard: View {
 private struct NetworkCurve: View {
     let samples: [Double]
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
 
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
@@ -223,7 +222,6 @@ private struct NetworkCurve: View {
             context.stroke(line, with: .color(palette.brown.opacity(colorScheme == .dark ? 0.92 : 0.78)), lineWidth: 2.2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(reduceMotion ? nil : .linear(duration: 0.45), value: samples)
     }
 }
 

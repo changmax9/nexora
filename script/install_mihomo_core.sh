@@ -3,6 +3,9 @@ set -euo pipefail
 
 VERSION="${MIHOMO_VERSION:-v1.19.34}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -z "${MIHOMO_VERSION:-}" && -z "${MIHOMO_SHA256:-}" ]]; then
+  exec "$ROOT_DIR/script/build_patched_mihomo.sh"
+fi
 CORE_DIR="$ROOT_DIR/core"
 CORE_PATH="$CORE_DIR/mihomo"
 mkdir -p "$CORE_DIR"

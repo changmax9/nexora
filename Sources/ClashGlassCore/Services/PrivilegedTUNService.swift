@@ -49,11 +49,27 @@ struct TUNHealth: Sendable {
     let output: String
 }
 
+struct TUNLiveness: Sendable, Equatable {
+    let running: Bool
+    let processIdentifier: Int32
+}
+
 protocol TUNHelperSession: AnyObject, Sendable {
     func start(configuration: Data) async throws
     func stop() async
     func status() async throws -> TUNHealth
+    func checkHealth() async throws -> TUNLiveness
+    func flushDNSCache() async
     func invalidate()
+}
+
+extension TUNHelperSession {
+    func checkHealth() async throws -> TUNLiveness {
+        let result = try await status()
+        return TUNLiveness(running: result.running, processIdentifier: 0)
+    }
+
+    func flushDNSCache() async {}
 }
 
 final class XPCTUNHelperSession: TUNHelperSession, @unchecked Sendable {
@@ -86,6 +102,20 @@ final class XPCTUNHelperSession: TUNHelperSession, @unchecked Sendable {
         }
     }
 
+    func checkHealth() async throws -> TUNLiveness {
+        try await request { proxy, finish in
+            proxy.checkHealth { running, pid in
+                finish(.success(TUNLiveness(running: running, processIdentifier: pid)))
+            }
+        }
+    }
+
+    func flushDNSCache() async {
+        let _: Bool? = try? await request { proxy, finish in
+            proxy.flushDNSCache { finish(.success(true)) }
+        }
+    }
+
     func invalidate() {
         connection.invalidate()
     }
@@ -112,15 +142,19 @@ final class XPCTUNHelperSession: TUNHelperSession, @unchecked Sendable {
 @MainActor
 public protocol PrivilegedTUNRuntime: AnyObject {
     var isRunning: Bool { get }
+    var processIdentifier: Int? { get }
     var onUnexpectedTermination: ((String) -> Void)? { get set }
     func authorize() throws
     func start(configuration: Data) async throws
     func stop() async
+    func flushDNSCache() async
     func invalidate()
     func runtimeOutput() async -> String
 }
 
 public extension PrivilegedTUNRuntime {
+    var processIdentifier: Int? { nil }
+    func flushDNSCache() async {}
     func runtimeOutput() async -> String { "" }
 }
 
@@ -132,6 +166,7 @@ public final class PrivilegedTUNService: PrivilegedTUNRuntime {
         "Allow Nexora in System Settings → General → Login Items & Extensions, then turn TUN on again. Your current connection has been kept running."
 
     public private(set) var isRunning = false
+    public private(set) var processIdentifier: Int?
     public private(set) var recentOutput = ""
     public var onUnexpectedTermination: ((String) -> Void)?
 
@@ -140,6 +175,7 @@ public final class PrivilegedTUNService: PrivilegedTUNRuntime {
     private let sessionFactory: @MainActor @Sendable (String) -> any TUNHelperSession
     private let retryDelay: Duration
     private let reregisterDelay: Duration
+    private let monitorInterval: Duration
     private var session: (any TUNHelperSession)?
     private var monitor: Task<Void, Never>?
 
@@ -163,7 +199,8 @@ public final class PrivilegedTUNService: PrivilegedTUNRuntime {
         },
         sessionFactory: (@MainActor @Sendable (String) -> any TUNHelperSession)? = nil,
         retryDelay: Duration = .milliseconds(350),
-        reregisterDelay: Duration = .milliseconds(400)
+        reregisterDelay: Duration = .milliseconds(400),
+        monitorInterval: Duration = .milliseconds(1500)
     ) {
         self.daemon = daemon
         self.requirementProvider = requirementProvider
@@ -176,6 +213,7 @@ public final class PrivilegedTUNService: PrivilegedTUNRuntime {
         }
         self.retryDelay = retryDelay
         self.reregisterDelay = reregisterDelay
+        self.monitorInterval = monitorInterval
     }
 
     static func isXPCCommunicationError(_ error: Error) -> Bool {
@@ -262,6 +300,11 @@ public final class PrivilegedTUNService: PrivilegedTUNRuntime {
         return recentOutput
     }
 
+    public func flushDNSCache() async {
+        guard isRunning, let session else { return }
+        await session.flushDNSCache()
+    }
+
     public func stop() async {
         monitor?.cancel()
         if let session {
@@ -274,6 +317,7 @@ public final class PrivilegedTUNService: PrivilegedTUNRuntime {
         monitor?.cancel()
         monitor = nil
         isRunning = false
+        processIdentifier = nil
         session?.invalidate()
         session = nil
     }
@@ -284,8 +328,14 @@ public final class PrivilegedTUNService: PrivilegedTUNRuntime {
         session = createdSession
         do {
             try await createdSession.start(configuration: configuration)
+            if let liveness = try? await createdSession.checkHealth(), liveness.running, liveness.processIdentifier > 0 {
+                processIdentifier = Int(liveness.processIdentifier)
+            } else {
+                processIdentifier = nil
+            }
         } catch {
             session = nil
+            processIdentifier = nil
             createdSession.invalidate()
             throw error
         }
@@ -317,25 +367,32 @@ public final class PrivilegedTUNService: PrivilegedTUNRuntime {
         isRunning = true
         recentOutput = ""
         monitor?.cancel()
+        let interval = monitorInterval
         monitor = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                do { try await Task.sleep(for: interval) } catch { return }
                 guard let self, self.isRunning, let session = self.session else { return }
                 do {
-                    let result = try await session.status()
+                    let liveness = try await session.checkHealth()
                     guard !Task.isCancelled else { return }
-                    self.recentOutput = result.output
-                    if !result.running {
-                        self.isRunning = false
-                        self.onUnexpectedTermination?(
-                            result.output.split(separator: "\n").last.map(String.init) ?? "The TUN runtime exited."
-                        )
-                        self.invalidate()
-                        return
+                    if liveness.running {
+                        self.processIdentifier = liveness.processIdentifier > 0 ? Int(liveness.processIdentifier) : nil
+                        continue
                     }
+                    let output = (try? await session.status().output) ?? self.recentOutput
+                    guard !Task.isCancelled else { return }
+                    self.recentOutput = output
+                    self.isRunning = false
+                    self.processIdentifier = nil
+                    self.onUnexpectedTermination?(
+                        output.split(separator: "\n").last.map(String.init) ?? "The TUN runtime exited."
+                    )
+                    self.invalidate()
+                    return
                 } catch {
                     guard !Task.isCancelled else { return }
                     self.isRunning = false
+                    self.processIdentifier = nil
                     self.onUnexpectedTermination?(error.localizedDescription)
                     self.invalidate()
                     return

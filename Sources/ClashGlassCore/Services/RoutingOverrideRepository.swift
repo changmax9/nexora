@@ -334,10 +334,12 @@ struct RoutingOverrideRepository: Sendable {
     }
 
     private func saveRegistry(_ registry: [String: [RoutingOverride]]) throws {
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(registry).write(to: registryURL, options: .atomic)
+        try PrivateFileStorage.writePrivateData(
+            try encoder.encode(registry),
+            to: registryURL
+        )
     }
 }
 

@@ -20,6 +20,11 @@ public enum AppString: String, CaseIterable, Sendable {
     case latencyTesting
     case latencyTestURL
     case latencyTestTimeout
+    case unifiedDelay
+    case unifiedDelayHint
+    case startup
+    case launchAtLogin
+    case autoConnectOnLaunch
     case about
     case version
     case engine
@@ -186,6 +191,8 @@ public enum AppString: String, CaseIterable, Sendable {
     case menuQuickAccess
     case updating
     case validateAll
+    case updateSubscription
+    case updateAllSubscriptions
     case openManagedFolder
     case importYAML
     case importConfiguration
@@ -200,6 +207,7 @@ public enum AppString: String, CaseIterable, Sendable {
     case profileDownloadHTTPErrorFormat
     case profileDownloadInvalidResponse
     case profileDownloadEmpty
+    case profileDownloadTooLarge
     case profileDownloadNotConfiguration
     case noMatchingProfiles
     case allProfiles
@@ -464,6 +472,7 @@ enum AppLocalization {
             .profileDownloadHTTPErrorFormat: "Download failed (HTTP %d).",
             .profileDownloadInvalidResponse: "The server did not return a valid HTTP response.",
             .profileDownloadEmpty: "The downloaded configuration is empty.",
+            .profileDownloadTooLarge: "The downloaded configuration is too large.",
             .glassAppearance: "Glass & Blur",
             .blurStrength: "Blur strength",
             .glassBlurHint: "Higher values create a more frosted background and cards. Text and controls stay sharp.",
@@ -489,6 +498,11 @@ enum AppLocalization {
             .latencyTesting: "Latency Testing",
             .latencyTestURL: "Test URL",
             .latencyTestTimeout: "Timeout",
+            .unifiedDelay: "Unified Delay (RTT Only)",
+            .unifiedDelayHint: "Excludes initial handshake time when measuring latency. Takes effect on next reload or reconnect.",
+            .startup: "Startup",
+            .launchAtLogin: "Launch at Login",
+            .autoConnectOnLaunch: "Auto-Connect on Launch",
             .about: "About",
             .version: "Version",
             .engine: "Engine",
@@ -607,7 +621,7 @@ enum AppLocalization {
             .coreRunning: "Core Running", .nodes: "nodes", .allNodes: "All",
             .selectedOnly: "Selected", .untested: "Untested", .slowNodes: "Slow",
             .noProxyNodes: "No Proxy Nodes Available",
-            .validateAll: "Validate All", .openManagedFolder: "Open Managed Folder",
+            .validateAll: "Validate All", .updateSubscription: "Update Subscription", .updateAllSubscriptions: "Update Subscriptions", .openManagedFolder: "Open Managed Folder",
             .importYAML: "Import YAML", .importConfiguration: "Import Configuration",
             .noMatchingProfiles: "No Matching Profiles", .allProfiles: "All",
             .deleteProfile: "Delete Profile",
@@ -702,6 +716,7 @@ enum AppLocalization {
             .profileDownloadHTTPErrorFormat: "下载失败（HTTP %d）。",
             .profileDownloadInvalidResponse: "服务器未返回有效的 HTTP 响应。",
             .profileDownloadEmpty: "下载的配置为空。",
+            .profileDownloadTooLarge: "下载的配置过大。",
             .glassAppearance: "玻璃与模糊",
             .blurStrength: "模糊程度",
             .glassBlurHint: "数值越高，窗口背景和卡片的磨砂感越强。文字和按钮始终清晰。",
@@ -718,6 +733,11 @@ enum AppLocalization {
             .light: "浅色", .dark: "深色", .language: "语言", .systemDefault: "系统默认",
             .latencyTesting: "延迟测试", .latencyTestURL: "测试 URL",
             .latencyTestTimeout: "超时时间",
+            .unifiedDelay: "统一延迟（仅测单次往返）",
+            .unifiedDelayHint: "测速时不计入首次握手耗时，下次重载配置或重连后生效。",
+            .startup: "启动",
+            .launchAtLogin: "开机自动启动",
+            .autoConnectOnLaunch: "启动时自动连接",
             .about: "关于", .version: "版本", .engine: "核心", .legalNotice: "法律声明",
             .permittedUse: "允许用途", .yourResponsibility: "您的责任",
             .noWarranty: "无担保与责任限制", .thirdPartyServices: "第三方服务",
@@ -804,7 +824,7 @@ enum AppLocalization {
             .coreRunning: "核心运行中", .nodes: "个节点", .allNodes: "全部",
             .selectedOnly: "已选", .untested: "未测速", .slowNodes: "慢节点",
             .noProxyNodes: "没有可用代理节点",
-            .validateAll: "全部验证", .openManagedFolder: "打开托管文件夹", .importYAML: "导入 YAML",
+            .validateAll: "全部验证", .updateSubscription: "更新订阅", .updateAllSubscriptions: "更新全部订阅", .openManagedFolder: "打开托管文件夹", .importYAML: "导入 YAML",
             .importConfiguration: "导入配置", .noMatchingProfiles: "没有匹配的配置",
             .allProfiles: "全部", .deleteProfile: "删除配置", .managedYAML: "托管 YAML", .running: "运行中",
             .current: "当前", .managed: "已托管", .selected: "已选择", .use: "使用",
@@ -896,6 +916,7 @@ enum AppLocalization {
             .profileDownloadHTTPErrorFormat: "下載失敗（HTTP %d）。",
             .profileDownloadInvalidResponse: "伺服器未傳回有效的 HTTP 回應。",
             .profileDownloadEmpty: "下載的設定為空。",
+            .profileDownloadTooLarge: "下載的設定檔案過大。",
             .glassAppearance: "玻璃與模糊",
             .blurStrength: "模糊程度",
             .glassBlurHint: "數值越高，視窗背景和卡片的磨砂感越強。文字和按鈕保持清晰。",
@@ -912,6 +933,11 @@ enum AppLocalization {
             .light: "淺色", .dark: "深色", .language: "語言", .systemDefault: "系統預設",
             .latencyTesting: "延遲測試", .latencyTestURL: "測試 URL",
             .latencyTestTimeout: "逾時時間",
+            .unifiedDelay: "統一延遲（僅測單次往返）",
+            .unifiedDelayHint: "測速時不計入首次交握耗時，下次重新載入設定或重新連線後生效。",
+            .startup: "啟動",
+            .launchAtLogin: "開機自動啟動",
+            .autoConnectOnLaunch: "啟動時自動連線",
             .about: "關於", .version: "版本", .engine: "核心", .legalNotice: "法律聲明",
             .permittedUse: "允許用途", .yourResponsibility: "您的責任",
             .noWarranty: "無擔保與責任限制", .thirdPartyServices: "第三方服務",
@@ -998,7 +1024,7 @@ enum AppLocalization {
             .coreRunning: "核心執行中", .nodes: "個節點", .allNodes: "全部",
             .selectedOnly: "已選", .untested: "未測速", .slowNodes: "慢節點",
             .noProxyNodes: "沒有可用代理節點",
-            .validateAll: "全部驗證", .openManagedFolder: "開啟託管資料夾", .importYAML: "匯入 YAML",
+            .validateAll: "全部驗證", .updateSubscription: "更新訂閱", .updateAllSubscriptions: "更新全部訂閱", .openManagedFolder: "開啟託管資料夾", .importYAML: "匯入 YAML",
             .importConfiguration: "匯入設定", .noMatchingProfiles: "沒有符合的設定檔",
             .allProfiles: "全部", .deleteProfile: "刪除設定檔", .managedYAML: "託管 YAML", .running: "執行中",
             .current: "目前", .managed: "已託管", .selected: "已選取", .use: "使用",
@@ -1090,6 +1116,7 @@ enum AppLocalization {
             .profileDownloadHTTPErrorFormat: "ダウンロードに失敗しました（HTTP %d）。",
             .profileDownloadInvalidResponse: "サーバーから有効な HTTP 応答がありません。",
             .profileDownloadEmpty: "ダウンロードした設定は空です。",
+            .profileDownloadTooLarge: "ダウンロードした設定が大きすぎます。",
             .glassAppearance: "ガラスとぼかし",
             .blurStrength: "ぼかしの強さ",
             .glassBlurHint: "値を上げると背景とカードのすりガラス感が強くなります。文字とボタンは鮮明なままです。",
@@ -1106,6 +1133,11 @@ enum AppLocalization {
             .light: "ライト", .dark: "ダーク", .language: "言語", .systemDefault: "システム設定",
             .latencyTesting: "遅延テスト", .latencyTestURL: "テスト URL",
             .latencyTestTimeout: "タイムアウト",
+            .unifiedDelay: "統一遅延（RTT のみ）",
+            .unifiedDelayHint: "計測時に初回ハンドシェイク時間を除外します。次回の再読み込みまたは再接続時に反映されます。",
+            .startup: "起動",
+            .launchAtLogin: "ログイン時に起動",
+            .autoConnectOnLaunch: "起動時に自動接続",
             .about: "このアプリについて", .version: "バージョン", .engine: "エンジン",
             .legalNotice: "法的通知", .permittedUse: "許可された用途",
             .yourResponsibility: "利用者の責任", .noWarranty: "無保証および責任制限",
@@ -1192,7 +1224,7 @@ enum AppLocalization {
             .coreRunning: "コア実行中", .nodes: "ノード", .allNodes: "すべて",
             .selectedOnly: "選択済み", .untested: "未測定", .slowNodes: "低速",
             .noProxyNodes: "利用可能なプロキシノードがありません",
-            .validateAll: "すべて検証", .openManagedFolder: "管理フォルダを開く", .importYAML: "YAML を読み込む",
+            .validateAll: "すべて検証", .updateSubscription: "サブスクリプションを更新", .updateAllSubscriptions: "すべて更新", .openManagedFolder: "管理フォルダを開く", .importYAML: "YAML を読み込む",
             .importConfiguration: "設定を読み込む", .noMatchingProfiles: "一致するプロファイルがありません",
             .allProfiles: "すべて", .deleteProfile: "プロファイルを削除", .managedYAML: "管理対象 YAML", .running: "実行中",
             .current: "現在", .managed: "管理対象", .selected: "選択済み", .use: "使用",
@@ -1284,6 +1316,7 @@ enum AppLocalization {
             .profileDownloadHTTPErrorFormat: "Échec du téléchargement (HTTP %d).",
             .profileDownloadInvalidResponse: "Le serveur n’a pas renvoyé de réponse HTTP valide.",
             .profileDownloadEmpty: "La configuration téléchargée est vide.",
+            .profileDownloadTooLarge: "La configuration téléchargée est trop volumineuse.",
             .glassAppearance: "Verre et flou",
             .blurStrength: "Intensité du flou",
             .glassBlurHint: "Une valeur élevée renforce le verre dépoli du fond et des cartes. Le texte et les commandes restent nets.",
@@ -1300,6 +1333,11 @@ enum AppLocalization {
             .light: "Clair", .dark: "Sombre", .language: "Langue", .systemDefault: "Langue du système",
             .latencyTesting: "Test de latence", .latencyTestURL: "URL de test",
             .latencyTestTimeout: "Délai d’attente",
+            .unifiedDelay: "Latence unifiée (RTT seul)",
+            .unifiedDelayHint: "Exclut le délai de négociation initiale lors des tests. S’applique à la prochaine reconnexion.",
+            .startup: "Démarrage",
+            .launchAtLogin: "Lancer à l’ouverture de session",
+            .autoConnectOnLaunch: "Connexion automatique au lancement",
             .about: "À propos", .version: "Version", .engine: "Moteur", .legalNotice: "Mentions légales",
             .permittedUse: "Usage autorisé", .yourResponsibility: "Votre responsabilité",
             .noWarranty: "Absence de garantie et limitation de responsabilité",
@@ -1387,7 +1425,7 @@ enum AppLocalization {
             .coreRunning: "Moteur actif", .nodes: "nœuds", .allNodes: "Tous",
             .selectedOnly: "Sélectionnés", .untested: "Non testés", .slowNodes: "Lents",
             .noProxyNodes: "Aucun nœud proxy disponible",
-            .validateAll: "Tout valider", .openManagedFolder: "Ouvrir le dossier géré",
+            .validateAll: "Tout valider", .updateSubscription: "Mettre à jour l’abonnement", .updateAllSubscriptions: "Mettre à jour les abonnements", .openManagedFolder: "Ouvrir le dossier géré",
             .importYAML: "Importer YAML", .importConfiguration: "Importer une configuration",
             .noMatchingProfiles: "Aucun profil correspondant", .allProfiles: "Tous",
             .deleteProfile: "Supprimer le profil",
@@ -1482,6 +1520,7 @@ enum AppLocalization {
             .profileDownloadHTTPErrorFormat: "Не удалось скачать (HTTP %d).",
             .profileDownloadInvalidResponse: "Сервер не вернул корректный ответ HTTP.",
             .profileDownloadEmpty: "Скачанная конфигурация пуста.",
+            .profileDownloadTooLarge: "Скачанная конфигурация слишком велика.",
             .glassAppearance: "Стекло и размытие",
             .blurStrength: "Сила размытия",
             .glassBlurHint: "Чем выше значение, тем сильнее матовость фона и карточек. Текст и элементы управления остаются чёткими.",
@@ -1498,6 +1537,11 @@ enum AppLocalization {
             .light: "Светлая", .dark: "Тёмная", .language: "Язык", .systemDefault: "Системный язык",
             .latencyTesting: "Тест задержки", .latencyTestURL: "URL теста",
             .latencyTestTimeout: "Тайм-аут",
+            .unifiedDelay: "Единая задержка (только RTT)",
+            .unifiedDelayHint: "Исключает время рукопожатия при измерении задержки. Применится при следующем переподключении.",
+            .startup: "Запуск",
+            .launchAtLogin: "Запускать при входе в систему",
+            .autoConnectOnLaunch: "Автоподключение при запуске",
             .about: "О программе", .version: "Версия", .engine: "Ядро", .legalNotice: "Правовая информация",
             .permittedUse: "Разрешённое использование", .yourResponsibility: "Ваша ответственность",
             .noWarranty: "Отказ от гарантий и ограничение ответственности",
@@ -1585,7 +1629,7 @@ enum AppLocalization {
             .coreRunning: "Ядро работает", .nodes: "узлов", .allNodes: "Все",
             .selectedOnly: "Выбрано", .untested: "Не проверено", .slowNodes: "Медленные",
             .noProxyNodes: "Нет доступных прокси-узлов",
-            .validateAll: "Проверить все", .openManagedFolder: "Открыть папку профилей",
+            .validateAll: "Проверить все", .updateSubscription: "Обновить подписку", .updateAllSubscriptions: "Обновить все подписки", .openManagedFolder: "Открыть папку профилей",
             .importYAML: "Импорт YAML", .importConfiguration: "Импортировать конфигурацию",
             .noMatchingProfiles: "Нет подходящих профилей", .allProfiles: "Все",
             .deleteProfile: "Удалить профиль",
@@ -1680,6 +1724,7 @@ enum AppLocalization {
             .profileDownloadHTTPErrorFormat: "Error al descargar (HTTP %d).",
             .profileDownloadInvalidResponse: "El servidor no devolvió una respuesta HTTP válida.",
             .profileDownloadEmpty: "La configuración descargada está vacía.",
+            .profileDownloadTooLarge: "La configuración descargada es demasiado grande.",
             .glassAppearance: "Cristal y desenfoque",
             .blurStrength: "Intensidad del desenfoque",
             .glassBlurHint: "Los valores altos refuerzan el efecto esmerilado del fondo y las tarjetas. El texto y los controles siguen nítidos.",
@@ -1696,6 +1741,11 @@ enum AppLocalization {
             .light: "Claro", .dark: "Oscuro", .language: "Idioma", .systemDefault: "Idioma del sistema",
             .latencyTesting: "Prueba de latencia", .latencyTestURL: "URL de prueba",
             .latencyTestTimeout: "Tiempo de espera",
+            .unifiedDelay: "Latencia unificada (solo RTT)",
+            .unifiedDelayHint: "Excluye el tiempo de negociación inicial al medir la latencia. Se aplica al reconectar.",
+            .startup: "Inicio",
+            .launchAtLogin: "Abrir al iniciar sesión",
+            .autoConnectOnLaunch: "Conectar automáticamente al abrir",
             .about: "Acerca de", .version: "Versión", .engine: "Motor", .legalNotice: "Aviso legal",
             .permittedUse: "Uso permitido", .yourResponsibility: "Tu responsabilidad",
             .noWarranty: "Sin garantía y limitación de responsabilidad",
@@ -1783,7 +1833,7 @@ enum AppLocalization {
             .coreRunning: "Núcleo activo", .nodes: "nodos", .allNodes: "Todos",
             .selectedOnly: "Seleccionados", .untested: "Sin probar", .slowNodes: "Lentos",
             .noProxyNodes: "No hay nodos proxy disponibles",
-            .validateAll: "Validar todo", .openManagedFolder: "Abrir carpeta gestionada",
+            .validateAll: "Validar todo", .updateSubscription: "Actualizar suscripción", .updateAllSubscriptions: "Actualizar suscripciones", .openManagedFolder: "Abrir carpeta gestionada",
             .importYAML: "Importar YAML", .importConfiguration: "Importar configuración",
             .noMatchingProfiles: "No hay perfiles coincidentes", .allProfiles: "Todos",
             .deleteProfile: "Eliminar perfil",
@@ -1878,6 +1928,7 @@ enum AppLocalization {
             .profileDownloadHTTPErrorFormat: "Falha ao descarregar (HTTP %d).",
             .profileDownloadInvalidResponse: "O servidor não devolveu uma resposta HTTP válida.",
             .profileDownloadEmpty: "A configuração descarregada está vazia.",
+            .profileDownloadTooLarge: "A configuração descarregada é demasiado grande.",
             .glassAppearance: "Vidro e desfoque",
             .blurStrength: "Intensidade do desfoque",
             .glassBlurHint: "Valores maiores reforçam o vidro fosco do fundo e dos cartões. O texto e os controlos continuam nítidos.",
@@ -1894,6 +1945,11 @@ enum AppLocalization {
             .light: "Claro", .dark: "Escuro", .language: "Idioma", .systemDefault: "Idioma do sistema",
             .latencyTesting: "Teste de latência", .latencyTestURL: "URL de teste",
             .latencyTestTimeout: "Tempo limite",
+            .unifiedDelay: "Latência unificada (apenas RTT)",
+            .unifiedDelayHint: "Exclui o tempo de negociação inicial ao medir a latência. Aplica-se na próxima reconexão.",
+            .startup: "Arranque",
+            .launchAtLogin: "Iniciar com a sessão",
+            .autoConnectOnLaunch: "Ligar automaticamente ao abrir",
             .about: "Acerca de", .version: "Versão", .engine: "Motor", .legalNotice: "Aviso legal",
             .permittedUse: "Utilização permitida", .yourResponsibility: "A sua responsabilidade",
             .noWarranty: "Sem garantia e limitação de responsabilidade",
@@ -1981,7 +2037,7 @@ enum AppLocalization {
             .coreRunning: "Núcleo ativo", .nodes: "nós", .allNodes: "Todos",
             .selectedOnly: "Selecionados", .untested: "Não testados", .slowNodes: "Lentos",
             .noProxyNodes: "Sem nós proxy disponíveis",
-            .validateAll: "Validar tudo", .openManagedFolder: "Abrir pasta gerida",
+            .validateAll: "Validar tudo", .updateSubscription: "Atualizar assinatura", .updateAllSubscriptions: "Atualizar assinaturas", .openManagedFolder: "Abrir pasta gerida",
             .importYAML: "Importar YAML", .importConfiguration: "Importar configuração",
             .noMatchingProfiles: "Sem perfis correspondentes", .allProfiles: "Todos",
             .deleteProfile: "Eliminar perfil",

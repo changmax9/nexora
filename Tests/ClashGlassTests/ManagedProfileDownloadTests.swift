@@ -75,6 +75,12 @@ import Testing
     await #expect(throws: ManagedProfileDownloadError.emptyResponse) {
         try await downloader.download(from: URL(string: "https://profiles.example.test/empty")!)
     }
+    await #expect(throws: ManagedProfileDownloadError.payloadTooLarge) {
+        try await downloader.download(from: URL(string: "https://profiles.example.test/oversized")!)
+    }
+    await #expect(throws: ManagedProfileDownloadError.notConfiguration) {
+        try await downloader.download(from: URL(string: "https://profiles.example.test/yaml-bomb")!)
+    }
 }
 
 @Test func managedProfileDownloadDecodesTheProvidersUTF8FilenameWithoutAnExtension() async throws {
@@ -272,7 +278,104 @@ import Testing
     #expect(try repository.loadProfiles().isEmpty)
 }
 
-private func profileDownloadSession() -> URLSession {
+@MainActor
+@Test func managedProfileSubscriptionUpdateReplacesYAMLInPlaceAndPreservesIdentity() async throws {
+    let fixture = try ProfileDownloadStoreFixture(rejectConfiguration: false)
+    defer { fixture.cleanUp() }
+    let file = fixture.directory.appendingPathComponent("old.yaml")
+    try "mixed-port: 7890\nrules:\n  - MATCH,REJECT\n".write(to: file, atomically: true, encoding: .utf8)
+    let subURL = URL(string: "https://profiles.example.test/subscribe")!
+    let imported = try await fixture.repository.importProfile(
+        from: file,
+        name: "My VPS",
+        subscriptionURL: subURL
+    ) { _ in .success }
+    try fixture.repository.select(imported.id)
+    let store = AppStore(
+        coreService: MihomoCoreService(coreBinaryURL: fixture.directory.appendingPathComponent("fake-mihomo")),
+        profileRepository: fixture.repository
+    )
+    let session = profileDownloadSession()
+    defer { session.invalidateAndCancel() }
+    let existingImportDate = try #require(store.managedProfiles.first?.importedAt)
+    await store.setOutboundMode(.global)
+    await store.setTunEnabled(true)
+    let updated = await store.updateManagedProfileSubscription(
+        imported.id,
+        downloader: ManagedProfileDownloader(session: session)
+    )
+    #expect(updated)
+    #expect(store.updatingSubscriptionProfileIDs.isEmpty)
+    #expect(store.managedProfiles.count == 1)
+    let reloaded = try #require(store.managedProfiles.first)
+    #expect(store.selectedMode == .global)
+    #expect(store.stagedOutboundMode == .global)
+    #expect(store.isTunEnabled && store.stagedTunEnabled == true)
+    #expect(!store.isStarted && !store.isCoreRunning)
+    #expect(reloaded.importedAt == existingImportDate)
+    #expect(reloaded.id == imported.id)
+    #expect(reloaded.name == "My VPS")
+    #expect(reloaded.subscriptionURL == subURL)
+    #expect(reloaded.trafficUsage?.remainingGigabytes == 75)
+    let savedYAML = try String(contentsOf: reloaded.managedConfigURL, encoding: .utf8)
+    #expect(savedYAML.contains("MATCH,DIRECT"))
+    #expect(!savedYAML.contains("MATCH,REJECT"))
+}
+
+@MainActor
+@Test func managedProfileSubscriptionUpdatePreservesOriginalYAMLWhenValidationFails() async throws {
+    let fixture = try ProfileDownloadStoreFixture(rejectConfiguration: true)
+    defer { fixture.cleanUp() }
+    let file = fixture.directory.appendingPathComponent("good.yaml")
+    let originalYAML = "mixed-port: 7890\nrules:\n  - MATCH,REJECT\n"
+    try originalYAML.write(to: file, atomically: true, encoding: .utf8)
+    let imported = try await fixture.repository.importProfile(
+        from: file,
+        name: "KeepMe",
+        subscriptionURL: URL(string: "https://profiles.example.test/subscribe")!
+    ) { _ in .success }
+    let store = AppStore(
+        coreService: MihomoCoreService(coreBinaryURL: fixture.directory.appendingPathComponent("fake-mihomo")),
+        profileRepository: fixture.repository
+    )
+    let session = profileDownloadSession()
+    defer { session.invalidateAndCancel() }
+    let updated = await store.updateManagedProfileSubscription(
+        imported.id,
+        downloader: ManagedProfileDownloader(session: session)
+    )
+    #expect(!updated)
+    #expect(store.updatingSubscriptionProfileIDs.isEmpty)
+    #expect(store.lastErrorMessage == "configuration rejected")
+    let savedYAML = try String(contentsOf: imported.managedConfigURL, encoding: .utf8)
+    #expect(savedYAML == originalYAML)
+}
+
+@MainActor
+@Test func bulkSubscriptionUpdateReportsEarlierFailureAfterLaterSuccess() async throws {
+    let fixture = try ProfileDownloadStoreFixture(rejectConfiguration: false)
+    defer { fixture.cleanUp() }
+    let file = fixture.directory.appendingPathComponent("source.yaml")
+    try "mixed-port: 9876".write(to: file, atomically: true, encoding: .utf8)
+    for path in ["missing", "subscribe"] {
+        _ = try await fixture.repository.importProfile(
+            from: file, name: path, subscriptionURL: URL(string: "https://profiles.example.test/\(path)")
+        ) { _ in .success }
+    }
+    let store = AppStore(
+        coreService: MihomoCoreService(coreBinaryURL: fixture.directory.appendingPathComponent("fake-mihomo")),
+        profileRepository: fixture.repository
+    )
+    let session = profileDownloadSession()
+    defer { session.invalidateAndCancel() }
+    await store.updateAllManagedProfileSubscriptions(downloader: ManagedProfileDownloader(session: session))
+    #expect(store.lastErrorMessage?.contains("missing") == true)
+    #expect(store.lastErrorMessage?.contains("404") == true)
+    #expect(store.managedProfiles.last?.trafficUsage?.remainingGigabytes == 75)
+    #expect(store.updatingSubscriptionProfileIDs.isEmpty)
+}
+
+func profileDownloadSession() -> URLSession {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ProfileDownloadURLProtocol.self]
     return URLSession(configuration: configuration)
@@ -348,6 +451,19 @@ private final class ProfileDownloadURLProtocol: URLProtocol, @unchecked Sendable
         let data: Data
         switch url.path {
         case "/empty": data = Data()
+        case "/oversized": data = Data(repeating: 65, count: ManagedProfileDownloader.maximumPayloadBytes + 1)
+        case "/yaml-bomb":
+            let bomb = """
+            a: &a [x, x, x, x, x, x, x, x, x, x]
+            b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+            c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]
+            d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]
+            e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]
+            f: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e, *e]
+            g: &g [*f, *f, *f, *f, *f, *f, *f, *f, *f, *f]
+            proxies: *g
+            """
+            data = Data(bomb.utf8)
         case "/health-message": data = Data("service ready".utf8)
         case "/error-document": data = Data(#"{"message":"Not a configuration"}"#.utf8)
         case "/node-list": data = Data(Data("ss://example-node".utf8).base64EncodedString().utf8)

@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, @p
     private var networkStore: SCDynamicStore?
     private var wakeObserver: NSObjectProtocol?
     private var automationCatalogObserver: NSObjectProtocol?
+    private var windowVisibilityObservers: [NSObjectProtocol] = []
     private lazy var updaterController = SPUStandardUpdaterController(
         startingUpdater: true,
         updaterDelegate: self,
@@ -97,15 +98,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, @p
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         configureWindowsWhenReady()
+        observeMainWindowVisibility()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in await self?.store?.resumeRuntimeAfterWake() }
             Task { @MainActor [weak self] in await self?.store?.checkForAnnouncement() }
         }
-        // A local installer can reconnect without depending on a live chat or
-        // UI automation after replacing a running VPN client.
-        if ProcessInfo.processInfo.arguments.contains("--connect") {
+        // A local installer (via --connect) or the user's auto-connect preference can
+        // connect automatically at launch without depending on manual UI interaction.
+        let shouldAutoConnect = ProcessInfo.processInfo.arguments.contains("--connect")
+            || (store?.autoConnectOnLaunch == true && store?.selectedManagedProfile != nil)
+        if shouldAutoConnect {
             Task { @MainActor [weak self] in
                 guard let store = self?.store else { return }
                 do {
@@ -138,7 +142,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, @p
         if let networkStore { SCDynamicStoreSetDispatchQueue(networkStore, nil) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let automationCatalogObserver { NotificationCenter.default.removeObserver(automationCatalogObserver) }
+        for observer in windowVisibilityObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowVisibilityObservers.removeAll()
         store?.shutdownForApplicationTermination()
+    }
+
+    private func observeMainWindowVisibility() {
+        guard windowVisibilityObservers.isEmpty else { return }
+        let names: [Notification.Name] = [
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.willCloseNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+        ]
+        for name in names {
+            let observer = NotificationCenter.default.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                let closingWindow = name == NSWindow.willCloseNotification
+                    ? notification.object as? NSWindow
+                    : nil
+                Task { @MainActor [weak self] in
+                    self?.syncMainWindowVisibility(excluding: closingWindow)
+                }
+            }
+            windowVisibilityObservers.append(observer)
+        }
+        syncMainWindowVisibility()
+    }
+
+    private func syncMainWindowVisibility(excluding closingWindow: NSWindow? = nil) {
+        let hasVisibleMainWindow = !NSApp.isHidden && NSApp.windows.contains { window in
+            guard window !== closingWindow else { return false }
+            return window.isVisible
+                && !window.isMiniaturized
+                && window.canBecomeKey
+                && !(window is NSPanel)
+                && window.occlusionState.contains(.visible)
+        }
+        store?.setMainWindowVisible(hasVisibleMainWindow)
     }
 
     func toggleQuickAccess() {

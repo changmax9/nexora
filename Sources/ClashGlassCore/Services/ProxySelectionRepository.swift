@@ -20,10 +20,12 @@ public struct ProxySelectionRepository: Sendable {
         var profileSelections = stored[profileID.uuidString] ?? [:]
         profileSelections[selector] = node
         stored[profileID.uuidString] = profileSelections
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(stored).write(to: storeURL, options: .atomic)
+        try PrivateFileStorage.writePrivateData(
+            try encoder.encode(stored),
+            to: storeURL
+        )
     }
 
     private func load() throws -> [String: [String: String]] {

@@ -318,9 +318,32 @@ struct ProxyNode: Identifiable, Equatable {
     let name: String
     let region: String
     var latency: Int?
+    var latencyMeasuredAt: Date? = nil
     var isSelected: Bool
     var isGroup: Bool = false
     var providerName: String? = nil
+}
+
+enum ProxyLatencyTier: Equatable, Sendable {
+    case fast
+    case moderate
+    case slow
+
+    static let moderateThreshold = 400
+    static let slowThreshold = 1_000
+
+    init?(latencyMilliseconds: Int?) {
+        guard let latencyMilliseconds else {
+            return nil
+        }
+        if latencyMilliseconds < Self.moderateThreshold {
+            self = .fast
+        } else if latencyMilliseconds < Self.slowThreshold {
+            self = .moderate
+        } else {
+            self = .slow
+        }
+    }
 }
 
 enum ProxyNodeFilter: String, CaseIterable, Identifiable, Sendable {
@@ -329,7 +352,7 @@ enum ProxyNodeFilter: String, CaseIterable, Identifiable, Sendable {
     case untested
     case slow
 
-    static let slowLatencyThreshold = 350
+    static let slowLatencyThreshold = ProxyLatencyTier.moderateThreshold
 
     var id: Self { self }
 

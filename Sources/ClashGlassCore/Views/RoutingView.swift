@@ -93,30 +93,31 @@ struct RoutingView: View {
                     )
                 }
 
-                routingEditorControls(palette: palette)
-
-                if policy == .customNode {
-                    HStack {
-                        Text(store.text(.specificNode))
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
-                        Spacer()
-                        RoutingGlassSelector(
-                            title: store.text(.selectProxyNode),
-                            displayText: selectedProxyName ?? store.text(.selectProxyNode),
-                            isPlaceholder: selectedProxyName == nil,
-                            targets: targets,
-                            language: store.language,
-                            accent: store.accent.color(for: colorScheme),
-                            showsBuiltInPolicies: false,
-                            selectedPolicy: .customNode,
-                            selectedProxyName: selectedProxyName,
-                            width: 190,
-                            height: 36
-                        ) { _, chosenName in
-                            selectedProxyName = chosenName
+                VStack(spacing: 0) {
+                    routingEditorControls(palette: palette)
+                    ClippedDisclosureContent(isExpanded: policy == .customNode) {
+                        HStack {
+                            Text(store.text(.specificNode))
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                            Spacer()
+                            RoutingGlassSelector(
+                                title: store.text(.selectProxyNode),
+                                displayText: selectedProxyName ?? store.text(.selectProxyNode),
+                                isPlaceholder: selectedProxyName == nil,
+                                targets: targets,
+                                language: store.language,
+                                accent: store.accent.color(for: colorScheme),
+                                showsBuiltInPolicies: false,
+                                selectedPolicy: .customNode,
+                                selectedProxyName: selectedProxyName,
+                                width: 190,
+                                height: 36
+                            ) { _, chosenName in
+                                selectedProxyName = chosenName
+                            }
                         }
+                        .padding(.top, 14)
                     }
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 }
 
                 Text(store.text(.routingExplanation))

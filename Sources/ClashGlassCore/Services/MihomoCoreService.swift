@@ -43,13 +43,22 @@ public final class MihomoCoreService {
     }
 
     var processIdentifier: Int? {
-        guard let process, process.isRunning else { return nil }
-        return Int(process.processIdentifier)
+        if let process, process.isRunning {
+            return Int(process.processIdentifier)
+        }
+        if let privilegedTUN, privilegedTUN.isRunning {
+            return privilegedTUN.processIdentifier
+        }
+        return nil
     }
 
     public var supportsPrivilegedTUN: Bool { privilegedTUN != nil }
     public var isPrivilegedRunning: Bool { privilegedTUN?.isRunning == true }
     public func authorizeTUN() throws { try privilegedTUN?.authorize() }
+    public func flushTUNDNSCache() async {
+        guard let privilegedTUN, privilegedTUN.isRunning else { return }
+        await privilegedTUN.flushDNSCache()
+    }
     func recentRoutingOutput() async -> String {
         if let privilegedTUN, privilegedTUN.isRunning { return await privilegedTUN.runtimeOutput() }
         return outputSink?.text ?? ""
@@ -119,7 +128,8 @@ public final class MihomoCoreService {
     public func start(
         configPath: String,
         runtimeDirectoryURL: URL? = nil,
-        useTUN: Bool = false
+        useTUN: Bool = false,
+        privilegedConfigurationData: Data? = nil
     ) async {
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
@@ -154,8 +164,11 @@ public final class MihomoCoreService {
         status = .starting
         recentOutput = ""
         if useTUN, let privilegedTUN {
-            do { try await privilegedTUN.start(configuration: Data(contentsOf: URL(fileURLWithPath: configPath))) }
-            catch {
+            do {
+                let payload = try privilegedConfigurationData
+                    ?? Data(contentsOf: URL(fileURLWithPath: configPath))
+                try await privilegedTUN.start(configuration: payload)
+            } catch {
                 guard generation == lifecycleGeneration else { return }
                 status = .failed(error.localizedDescription)
             }
@@ -491,11 +504,15 @@ final class CoreOutputSink: @unchecked Sendable {
                     ? size - UInt64(self.maximumFileBytes) : 0
                 try? previousRun.seek(toOffset: start)
                 if let data = try? previousRun.read(upToCount: self.maximumFileBytes) {
-                    try? data.write(to: previousLogURL, options: .atomic)
+                    try? PrivateFileStorage.writePrivateData(data, to: previousLogURL)
                 }
             }
         }
-        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        FileManager.default.createFile(
+            atPath: logURL.path,
+            contents: nil,
+            attributes: [.posixPermissions: 0o600]
+        )
         logHandle = try? FileHandle(forWritingTo: logURL)
     }
 
@@ -528,7 +545,11 @@ final class CoreOutputSink: @unchecked Sendable {
                 try FileManager.default.removeItem(at: previousLogURL)
             }
             try FileManager.default.moveItem(at: logURL, to: previousLogURL)
-            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+            FileManager.default.createFile(
+                atPath: logURL.path,
+                contents: nil,
+                attributes: [.posixPermissions: 0o600]
+            )
             logHandle = try FileHandle(forWritingTo: logURL)
             fileBytes = 0
         } catch {

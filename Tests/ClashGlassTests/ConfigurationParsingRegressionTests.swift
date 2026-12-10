@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 import Yams
@@ -152,7 +153,7 @@ struct ConfigurationParsingRegressionTests {
         let runtime = try String(contentsOf: prepared.configURL, encoding: .utf8)
         let parsedDocument = try Yams.compose(yaml: runtime)
         let document = try #require(parsedDocument)
-        #expect(prepared.controllerSecret == "abc # secret")
+        #expect((prepared.controllerSecret?.count ?? 0) >= 32)
         #expect(document["secret"]?.string == prepared.controllerSecret)
         #expect(document["mode"]?.string == "global")
         #expect(document["dns"]?["listen"]?.string == "127.0.0.1:15353")
@@ -276,7 +277,7 @@ struct ConfigurationParsingRegressionTests {
         #expect(store.selectedManagedProfileID == profile.id)
         #expect(store.controllerURL.absoluteString == "http://[::1]:19090")
         #expect(store.controllerURL.port == 19090)
-        #expect(store.controllerSecret == "abc # secret")
+        #expect(store.controllerSecret == nil)
         #expect(store.selectedMode == .global)
         #expect(store.lastErrorMessage == nil)
     }
@@ -348,7 +349,7 @@ struct ConfigurationParsingRegressionTests {
                     == JSONSerialization.data(withJSONObject: runtimeValue, options: .sortedKeys)
             )
         }
-        #expect(runtimeDocument["secret"] as? String == "merged # secret")
+        #expect(runtimeDocument["secret"] as? String == prepared.controllerSecret && prepared.controllerSecret != "merged # secret")
         #expect(runtimeDocument["mode"] as? String == "global")
         let dns = try #require(runtimeDocument["dns"] as? [String: Any])
         #expect(dns["listen"] as? String == "127.0.0.1:15353")
@@ -356,6 +357,222 @@ struct ConfigurationParsingRegressionTests {
         #expect(dns["nameserver"] as? [String] == ["https://1.1.1.1/dns-query"])
         #expect(runtimeDocument["rules"] as? [String] == ["DOMAIN-SUFFIX,openai.com,Proxy", "MATCH,DIRECT"])
         #expect(try String(contentsOf: fixture.sourceURL, encoding: .utf8) == yaml)
+    }
+
+    @Test func tcpPortAllocatorReusesTimeWaitPortWhileSkippingActiveListeners() throws {
+        let allocator = RuntimePortAllocator()
+
+        // 1. Active listener on 127.0.0.1 must be skipped.
+        let loopbackListener = try openTCPListener(host: "127.0.0.1")
+        defer { close(loopbackListener.fd) }
+        let allocatedAfterLoopback = try allocator.availableTCPPort(
+            host: "127.0.0.1", preferredPort: loopbackListener.port
+        )
+        #expect(allocatedAfterLoopback > loopbackListener.port)
+
+        // 2. Active wildcard listener on 0.0.0.0 must also be skipped despite SO_REUSEADDR.
+        let wildcardListener = try openTCPListener(host: "0.0.0.0")
+        defer { close(wildcardListener.fd) }
+        let allocatedAfterWildcard = try allocator.availableTCPPort(
+            host: "127.0.0.1", preferredPort: wildcardListener.port
+        )
+        #expect(allocatedAfterWildcard > wildcardListener.port)
+
+        // 3. A port with only a closed server connection in TIME_WAIT must still be reusable.
+        let timeWaitServer = try openTCPListener(host: "127.0.0.1")
+        let clientFD = socket(AF_INET, SOCK_STREAM, 0)
+        #expect(clientFD >= 0)
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(timeWaitServer.port).bigEndian
+        #expect(inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1)
+        let connectResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(clientFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        #expect(connectResult == 0)
+        let acceptedFD = Darwin.accept(timeWaitServer.fd, nil, nil)
+        #expect(acceptedFD >= 0)
+        // Server closes first to place (127.0.0.1, port) into TIME_WAIT.
+        close(acceptedFD)
+        close(timeWaitServer.fd)
+        var drainByte: UInt8 = 0
+        _ = Darwin.read(clientFD, &drainByte, 1)
+        close(clientFD)
+
+        let reusedPort = try allocator.availableTCPPort(
+            host: "127.0.0.1", preferredPort: timeWaitServer.port
+        )
+        #expect(reusedPort == timeWaitServer.port)
+    }
+
+    @Test func privilegedTUNPortAllocationReusesClosedPortWithoutCollidingWithActiveListeners() throws {
+        let realAllocator = RuntimePortAllocator()
+
+        // Active loopback and wildcard listeners must still be skipped even in privileged mode.
+        let loopbackListener = try openTCPListener(host: "127.0.0.1")
+        defer { close(loopbackListener.fd) }
+        #expect(
+            try realAllocator.availableTCPPort(
+                host: "127.0.0.1",
+                preferredPort: loopbackListener.port,
+                privileged: true
+            ) > loopbackListener.port
+        )
+
+        let wildcardListener = try openTCPListener(host: "0.0.0.0")
+        defer { close(wildcardListener.fd) }
+        #expect(
+            try realAllocator.availableTCPPort(
+                host: "127.0.0.1",
+                preferredPort: wildcardListener.port,
+                privileged: true
+            ) > wildcardListener.port
+        )
+
+        // When non-root bind fails due to root-owned TIME_WAIT residue (no active listener),
+        // privileged TUN launches reuse the preferred port while unprivileged launches advance.
+        let simulatedRootTimeWait = RuntimePortAllocator(
+            isTCPPortAvailable: { _, port in port != 7890 && port != 9090 },
+            isUDPPortAvailable: { _, _ in true },
+            canReusePrivilegedTCPPort: { _, port in port == 7890 || port == 9090 }
+        )
+        #expect(try simulatedRootTimeWait.availableTCPPort(host: "127.0.0.1", preferredPort: 7890, privileged: false) == 7891)
+        #expect(try simulatedRootTimeWait.availableTCPPort(host: "127.0.0.1", preferredPort: 7890, privileged: true) == 7890)
+        #expect(try simulatedRootTimeWait.availableTCPPort(host: "127.0.0.1", preferredPort: 9090, privileged: false) == 9091)
+        #expect(try simulatedRootTimeWait.availableTCPPort(host: "127.0.0.1", preferredPort: 9090, privileged: true) == 9090)
+    }
+
+    @Test func nonTUNRuntimeSanitizesUntrustedFieldsGeneratesSecretAndLocksPermissions() throws {
+        let yaml = """
+        mixed-port: 17890
+        external-controller: '0.0.0.0:19090'
+        allow-lan: true
+        bind-address: '*'
+        secret: imported-secret
+        <<: {tuic-server: {}, ss-config: inert, vmess-config: inert}
+        tunnels:
+          - tcp/0.0.0.0:2222/127.0.0.1:22
+        external-ui: /tmp/ui
+        listeners:
+          - name: extra
+            type: http
+            port: 8888
+        proxies: []
+        proxy-groups: []
+        rules: ['MATCH,DIRECT']
+        """
+        let fixture = try ParsingFixture(yaml: yaml)
+        defer { fixture.remove() }
+        let prepared = try fixture.preparer.prepare(
+            sourceURL: fixture.sourceURL,
+            runtimeDirectoryURL: fixture.runtimeURL
+        )
+        let generatedSecret = try #require(prepared.controllerSecret)
+        #expect(generatedSecret.count >= 32)
+        #expect(prepared.privilegedConfigurationData == nil)
+
+        let runtime = try String(contentsOf: prepared.configURL, encoding: .utf8)
+        let doc = try #require(try Yams.compose(yaml: runtime))
+        #expect(doc["secret"]?.string == generatedSecret)
+        #expect(doc["allow-lan"]?.bool == false)
+        #expect(doc["bind-address"]?.string == "127.0.0.1")
+        #expect(doc["external-controller-cors"]?["allow-private-network"]?.bool == false)
+        #expect(doc["tunnels"] == nil)
+        #expect(doc["external-ui"] == nil)
+        #expect(doc["listeners"] == nil)
+        #expect(doc["tuic-server"] == nil && doc["ss-config"] == nil && doc["vmess-config"] == nil)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: prepared.configURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o600)
+
+        let hotReloaded = try fixture.preparer.prepareForHotReload(
+            sourceURL: fixture.sourceURL,
+            runtimeDirectoryURL: fixture.runtimeURL,
+            mixedPort: prepared.mixedPort,
+            controllerPort: prepared.controllerURL.port ?? 19090,
+            dnsListenPort: prepared.dnsListenPort,
+            controllerSecret: generatedSecret
+        )
+        #expect(hotReloaded.controllerSecret == generatedSecret)
+    }
+
+    @Test func privilegedTUNPreparationKeepsSecretOutOfDiskConfig() throws {
+        let yaml = """
+        mixed-port: 17890
+        external-controller: '127.0.0.1:19090'
+        proxies: []
+        proxy-groups: []
+        rules: ['MATCH,DIRECT']
+        """
+        let fixture = try ParsingFixture(yaml: yaml)
+        defer { fixture.remove() }
+        let prepared = try fixture.preparer.prepare(
+            sourceURL: fixture.sourceURL,
+            runtimeDirectoryURL: fixture.runtimeURL,
+            privilegedTUN: true
+        )
+        let secret = try #require(prepared.controllerSecret)
+        #expect(secret.count >= 32)
+        let privilegedData = try #require(prepared.privilegedConfigurationData)
+        let privilegedText = String(decoding: privilegedData, as: UTF8.self)
+        #expect(privilegedText.contains(secret))
+
+        let diskText = try String(contentsOf: prepared.configURL, encoding: .utf8)
+        #expect(!diskText.contains(secret))
+        let diskDoc = try #require(try Yams.compose(yaml: diskText))
+        #expect(diskDoc["secret"] == nil)
+        #expect(diskDoc["tun"]?["enable"]?.bool == true)
+    }
+
+    @MainActor
+    @Test func nonLoopbackControllerHostIsClampedToLoopback() async throws {
+        let fixture = try ParsingFixture(yaml: """
+        external-controller: '198.51.100.10:19090'
+        mode: rule
+        proxy-groups: []
+        rules: ['MATCH,DIRECT']
+        """)
+        defer { fixture.remove() }
+        let repository = ManagedProfileRepository(rootURL: fixture.rootURL.appendingPathComponent("Managed"))
+        _ = try await repository.importProfile(from: fixture.sourceURL) { _ in .success }
+        let suite = "Nexora.LoopbackClamp.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppStore(profileRepository: repository, userDefaults: defaults)
+        #expect(store.controllerURL.host == "127.0.0.1")
+        #expect(store.controllerURL.port == 19090)
+    }
+
+    private func openTCPListener(host: String) throws -> (fd: Int32, port: Int) {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        var reuse: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        try #require(inet_pton(AF_INET, host, &address.sin_addr) == 1)
+        let bindResult = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        try #require(bindResult == 0)
+        try #require(Darwin.listen(fd, 4) == 0)
+        var bound = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &bound) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &length)
+            }
+        }
+        try #require(nameResult == 0)
+        return (fd, Int(UInt16(bigEndian: bound.sin_port)))
     }
 
 }

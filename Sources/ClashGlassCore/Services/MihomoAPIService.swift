@@ -9,12 +9,14 @@ public enum MihomoAPIEndpoint: Equatable, Sendable {
     case connections
     case traffic
     case updateConfigs(mode: OutboundMode?, tunEnabled: Bool?)
+    case reloadConfig(path: String, force: Bool)
     case changeProxy(group: String, proxy: String)
     case groupDelay(group: String, url: String, timeout: Int)
     case delayTest(proxy: String, url: String, timeout: Int)
     case providerDelayTest(provider: String, proxy: String, url: String, timeout: Int)
     case closeConnection(id: String)
     case closeAllConnections
+    case restartCore
 }
 
 public struct MihomoAPIRequest: Sendable {
@@ -50,6 +52,8 @@ public struct MihomoAPIRequest: Sendable {
              let .providerDelayTest(_, _, _, milliseconds):
             // Give Mihomo enough time to return the configured probe result.
             return max(5, Double(milliseconds) / 1_000 + 2)
+        case .reloadConfig:
+            return 10
         case .traffic:
             // This is an ongoing stream, rather than a controller transaction.
             return 60
@@ -64,6 +68,15 @@ public struct MihomoAPIRequest: Sendable {
             return baseURL.appendingPathComponent("version")
         case .configs, .updateConfigs:
             return baseURL.appendingPathComponent("configs")
+        case let .reloadConfig(_, force):
+            var components = URLComponents(
+                url: baseURL.appendingPathComponent("configs"),
+                resolvingAgainstBaseURL: false
+            )!
+            if force {
+                components.queryItems = [URLQueryItem(name: "force", value: "true")]
+            }
+            return components.url!
         case .proxies:
             return baseURL.appendingPathComponent("proxies")
         case .proxyProviders:
@@ -121,9 +134,14 @@ public struct MihomoAPIRequest: Sendable {
             ]
             return components.url!
         case let .closeConnection(id):
-            return baseURL.appendingPathComponent("connections").appendingPathComponent(id)
+            return appendingEncodedPathSegment(
+                id,
+                to: baseURL.appendingPathComponent("connections")
+            )
         case .closeAllConnections:
             return baseURL.appendingPathComponent("connections")
+        case .restartCore:
+            return baseURL.appendingPathComponent("restart")
         }
     }
 
@@ -143,10 +161,12 @@ public struct MihomoAPIRequest: Sendable {
             "GET"
         case .updateConfigs:
             "PATCH"
-        case .changeProxy:
+        case .changeProxy, .reloadConfig:
             "PUT"
         case .closeConnection, .closeAllConnections:
             "DELETE"
+        case .restartCore:
+            "POST"
         }
     }
 
@@ -161,8 +181,15 @@ public struct MihomoAPIRequest: Sendable {
                 object["tun"] = ["enable": tunEnabled]
             }
             return try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        case let .reloadConfig(path, _):
+            return try? JSONSerialization.data(
+                withJSONObject: ["path": path],
+                options: [.sortedKeys, .withoutEscapingSlashes]
+            )
         case let .changeProxy(_, proxy):
             return try? JSONSerialization.data(withJSONObject: ["name": proxy], options: [.sortedKeys])
+        case .restartCore:
+            return Data("{}".utf8)
         default:
             return nil
         }
@@ -198,6 +225,15 @@ public struct MihomoAPIService: Sendable {
         let (data, response) = try await session.data(for: request)
         try Self.validate(response: response, data: data)
         return data
+    }
+
+    public func reloadConfig(path: String, force: Bool = true) async throws -> Bool {
+        let request = try requestBuilder.urlRequest(for: .reloadConfig(path: path, force: force))
+        let (data, response) = try await session.data(for: request)
+        try Self.validate(response: response, data: data)
+        // Mihomo returns 204 No Content on PUT /configs?force=true.
+        guard let http = response as? HTTPURLResponse else { return false }
+        return http.statusCode == 204
     }
 
     public func lineDataStream(for endpoint: MihomoAPIEndpoint) -> AsyncThrowingStream<Data, Error> {
@@ -324,16 +360,21 @@ enum MihomoAPIDecoder {
                 let nodes = all.filter { response.proxies[$0]?.hidden != true }.map { nodeName in
                     let region = regionCode(from: nodeName)
                     let metadata = response.proxies[nodeName] ?? providerNodes[nodeName]?.proxy
-                    let latency = metadata?
+                    let latestHistory = metadata?
                         .history?
                         .reversed()
-                        .compactMap(\.delay)
-                        .compactMap(LatencyTestSettings.validMeasuredDelay)
+                        .compactMap { entry -> (delay: Int, measuredAt: Date?)? in
+                            guard let valid = LatencyTestSettings.validMeasuredDelay(entry.delay) else {
+                                return nil
+                            }
+                            return (valid, entry.parsedTime)
+                        }
                         .first
                     return ProxyNode(
                         name: nodeName,
                         region: region,
-                        latency: latency,
+                        latency: latestHistory?.delay,
+                        latencyMeasuredAt: latestHistory?.measuredAt,
                         isSelected: nodeName == now,
                         isGroup: response.proxies[nodeName]?.all?.isEmpty == false,
                         providerName: response.proxies[nodeName] == nil
@@ -493,7 +534,20 @@ private struct ProxyResponse: Decodable {
 }
 
 private struct ProxyHistory: Decodable {
+    let time: String?
     let delay: Int?
+
+    var parsedTime: Date? {
+        guard let time, !time.isEmpty else { return nil }
+        return Self.parseISO8601Date(time)
+    }
+
+    private static func parseISO8601Date(_ string: String) -> Date? {
+        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string) {
+            return date
+        }
+        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(string)
+    }
 }
 
 struct ConnectionsResponse: Decodable {

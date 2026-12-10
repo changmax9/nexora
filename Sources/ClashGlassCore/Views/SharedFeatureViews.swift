@@ -27,6 +27,26 @@ enum FeatureToolbarLayoutMetrics {
     }
 }
 
+/// Keep fading rows inside the animated area below a disclosure's header.
+struct ClippedDisclosureContent<Content: View>: View {
+    let isExpanded: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if isExpanded {
+                VStack(spacing: 0, content: content)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(height: isExpanded ? nil : 0, alignment: .top)
+        .clipped()
+        .allowsHitTesting(isExpanded)
+        .accessibilityHidden(!isExpanded)
+    }
+}
+
 struct FeaturePage<Content: View>: View {
     var searchText: Binding<String>? = nil
     var toolbarLeading: AnyView? = nil
@@ -174,6 +194,8 @@ struct SearchCapsule: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.tertiaryText)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(clearLabel)
@@ -221,8 +243,10 @@ struct PillSegment<Value: Hashable & Identifiable>: View where Value.ID == Value
                                     .fill(palette.selectionHover)
                             }
                         }
+                        .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .contentShape(Capsule(style: .continuous))
                 .scaleEffect(hoveredValue == value && !reduceMotion ? 1.025 : 1)
                 .onHover { hovering in
                     withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.76)) {

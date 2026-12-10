@@ -68,6 +68,19 @@ struct ConnectionsView: View {
         .task(id: ownerQueries) {
             let retained = localOwners.filter { ownerQueries.contains($0.key) }
             let missing = ownerQueries.subtracting(retained.keys)
+            guard !missing.isEmpty else {
+                if retained.count != localOwners.count {
+                    localOwners = retained
+                }
+                return
+            }
+            if !retained.isEmpty {
+                do {
+                    try await Task.sleep(for: .milliseconds(350))
+                } catch {
+                    return
+                }
+            }
             let found = await LocalConnectionAttribution.lookup(missing)
             guard !Task.isCancelled else { return }
             localOwners = retained.merging(found) { _, new in new }
@@ -102,28 +115,58 @@ private struct ApplicationConnectionsSection<Rows: View>: View {
     @ViewBuilder let rows: () -> Rows
     @State private var isExpanded = false
     @State private var searchExpanded = true
+    @Environment(\.clashGlassReduceMotion) private var reduceMotion
+
+    private var currentlyExpanded: Bool {
+        query.isEmpty ? isExpanded : searchExpanded
+    }
 
     var body: some View {
-        GlassCard(radius: 14, padding: 12) {
-            DisclosureGroup(isExpanded: query.isEmpty ? $isExpanded : $searchExpanded) {
-                rows().padding(.top, 8)
-            } label: {
-                HStack(spacing: 10) {
-                    Text(group.id.title(language: language))
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .lineLimit(1)
-                        .help(group.id == .unknown ? language.text(.applicationNotReported) : group.id.identityLabel)
-                    Text("\(group.connections.count)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("\(group.connections.count) \(language.text(.connections))")
-                    Spacer(minLength: 4)
-                    amount(group.traffic.uploadText, label: .upload, symbol: "arrow.up")
-                    amount(group.traffic.downloadText, label: .download, symbol: "arrow.down")
+        GlassCard(radius: 14, padding: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            if query.isEmpty {
+                                isExpanded.toggle()
+                            } else {
+                                searchExpanded.toggle()
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 14, height: 14)
+                                .rotationEffect(.degrees(currentlyExpanded ? 0 : -90))
+                            Text(group.id.title(language: language))
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                                .lineLimit(1)
+                                .help(group.id == .unknown ? language.text(.applicationNotReported) : group.id.identityLabel)
+                            Text("\(group.connections.count)")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("\(group.connections.count) \(language.text(.connections))")
+                            Spacer(minLength: 4)
+                            amount(group.traffic.uploadText, label: .upload, symbol: "arrow.up")
+                            amount(group.traffic.downloadText, label: .download, symbol: "arrow.down")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(12)
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(language.text(currentlyExpanded ? .collapse : .expand))
                 }
-                .font(.system(size: 12, weight: .medium))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .accessibilityElement(children: .contain)
+
+                ClippedDisclosureContent(isExpanded: currentlyExpanded) {
+                    rows()
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                }
             }
         }
         .onChange(of: query) { searchExpanded = true }

@@ -16,12 +16,12 @@ struct ProfilesView: View {
             placeholder: "\(store.text(.search)) \(store.text(.profiles))",
             actions: [
                 .init(
-                    id: "refresh",
-                    title: store.text(.refresh), symbol: "arrow.clockwise",
-                    isDisabled: store.isRefreshingProfileTrafficUsage
+                    id: "updateSubscriptions",
+                    title: store.text(.updateAllSubscriptions), symbol: "arrow.triangle.2.circlepath",
+                    isDisabled: !store.updatingSubscriptionProfileIDs.isEmpty
                         || !store.managedProfiles.contains(where: { $0.subscriptionURL != nil })
                 ) {
-                    Task { await store.refreshManagedProfileTrafficUsage() }
+                    Task { await store.updateAllManagedProfileSubscriptions() }
                 },
                 .init(id: "validateAll", title: store.text(.validateAll), symbol: "checkmark.shield") {
                     Task { await store.validateAllManagedProfiles() }
@@ -71,10 +71,14 @@ struct ProfilesView: View {
                                     validationState: store.validationState(for: profile.id),
                                     language: store.language,
                                     refreshFailed: store.profileTrafficRefreshFailures.contains(profile.id),
+                                    isUpdatingSubscription: store.updatingSubscriptionProfileIDs.contains(profile.id),
                                     select: {
                                         guard profile.id != store.selectedManagedProfileID,
                                               !store.isRuntimeTransitioning else { return }
                                         Task { await store.selectManagedProfile(profile.id) }
+                                    },
+                                    updateSubscription: profile.subscriptionURL == nil ? nil : {
+                                        Task { _ = await store.updateManagedProfileSubscription(profile.id) }
                                     },
                                     validate: {
                                         Task { await store.validateManagedProfile(profile.id) }
@@ -167,7 +171,11 @@ enum ProfileCardActionLayoutMetrics {
     static let spacing: CGFloat = 8
     static let minimumGap: CGFloat = 8
     static let usesStackedFallback = true
-    static let secondaryActionsWidth = CGFloat(ToolbarControlMetrics.hitTarget) * 4 + spacing * 3
+
+    static func secondaryActionsWidth(buttonCount: Int) -> CGFloat {
+        let count = max(1, buttonCount)
+        return CGFloat(ToolbarControlMetrics.hitTarget) * CGFloat(count) + spacing * CGFloat(count - 1)
+    }
 }
 
 private struct ManagedProfileCard: View {
@@ -177,7 +185,9 @@ private struct ManagedProfileCard: View {
     let validationState: ProfileValidationState
     let language: AppLanguage
     let refreshFailed: Bool
+    let isUpdatingSubscription: Bool
     let select: () -> Void
+    let updateSubscription: (() -> Void)?
     let validate: () -> Void
     let reveal: () -> Void
     let rename: () -> Void
@@ -287,7 +297,9 @@ private struct ManagedProfileCard: View {
     private var actionSpace: some View {
         Color.clear
             .frame(
-                width: ProfileCardActionLayoutMetrics.secondaryActionsWidth,
+                width: ProfileCardActionLayoutMetrics.secondaryActionsWidth(
+                    buttonCount: updateSubscription != nil ? 5 : 4
+                ),
                 height: CGFloat(ToolbarControlMetrics.hitTarget)
             )
             .accessibilityHidden(true)
@@ -348,6 +360,16 @@ private struct ManagedProfileCard: View {
 
     private func secondaryActionButtons(palette: GlassPalette) -> some View {
         HStack(spacing: ProfileCardActionLayoutMetrics.spacing) {
+            if let updateSubscription {
+                LiquidIconButton(
+                    title: language.text(.updateSubscription),
+                    symbol: "arrow.triangle.2.circlepath",
+                    size: 28,
+                    action: updateSubscription
+                )
+                .disabled(isUpdatingSubscription)
+                .opacity(isUpdatingSubscription ? 0.55 : 1)
+            }
             LiquidIconButton(title: language.text(.validate), symbol: "checkmark.shield", size: 28, action: validate)
             LiquidIconButton(title: language.text(.revealInFinder), symbol: "folder", size: 28, action: reveal)
             LiquidIconButton(title: language.text(.rename), symbol: "pencil", size: 28, action: rename)

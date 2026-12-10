@@ -85,7 +85,7 @@ public enum NetworkIdentityDecoder {
         guard response.success != false,
               let ip = response.ip,
               let countryCode = response.countryCode,
-              let country = response.country else {
+              let country = response.country ?? response.countryName else {
             throw NetworkIdentityError.invalidResponse(response.message)
         }
         return NetworkIdentity(ip: ip, countryCode: countryCode, countryName: country)
@@ -107,14 +107,21 @@ public struct DirectNetworkIdentityFetcher: Sendable {
             let errorOutput = Pipe()
             process.executableURL = executableURL
             process.arguments = [
+                "--disable",
                 "--silent",
                 "--show-error",
                 "--fail",
+                "--globoff",
                 "--location",
+                "--max-redirs", "3",
+                "--proto", "=https",
+                "--proto-redir", "=https",
+                "--max-filesize", "65536",
                 "--max-time", "8",
                 "--ipv4",
                 "--noproxy", "*",
                 "--proxy", "",
+                "--url",
                 endpoint.absoluteString,
             ]
             process.standardOutput = output
@@ -141,26 +148,58 @@ public struct DirectNetworkIdentityFetcher: Sendable {
 }
 
 public struct NetworkIdentityService: Sendable {
+    public static let defaultEndpoint = URL(string: "https://ipwho.is/")!
+    public static let defaultFallbackEndpoints: [URL] = [
+        URL(string: "https://get.geojs.io/v1/ip/geo.json")!,
+    ]
+
+    public static func lookupURL(for endpoint: URL, ipv4: String) -> URL {
+        guard endpoint.path.hasSuffix(".json") else {
+            return endpoint.appendingPathComponent(ipv4)
+        }
+        var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+        if let path = components?.path {
+            components?.path = String(path.dropLast(".json".count)) + "/\(ipv4).json"
+            if let resolved = components?.url {
+                return resolved
+            }
+        }
+        return endpoint.appendingPathComponent(ipv4)
+    }
+
     public let endpoint: URL
+    public let fallbackEndpoints: [URL]
     public let ipv4Endpoint: URL
     var proxySessionConfiguration: @Sendable () -> URLSessionConfiguration = { .ephemeral }
     public let directFetcher: DirectNetworkIdentityFetcher
     public let systemTunnelDetector: @Sendable () -> Bool
 
     public init(
-        endpoint: URL = URL(string: "https://ipwho.is/")!,
+        endpoint: URL = NetworkIdentityService.defaultEndpoint,
+        fallbackEndpoints: [URL]? = nil,
         ipv4Endpoint: URL = URL(string: "https://api4.ipify.org?format=json")!,
         directFetcher: DirectNetworkIdentityFetcher = DirectNetworkIdentityFetcher(),
         systemTunnelDetector: @escaping @Sendable () -> Bool = SystemTunnelRouteDetector.isActive
     ) {
         self.endpoint = endpoint
+        self.fallbackEndpoints = fallbackEndpoints
+            ?? (endpoint == Self.defaultEndpoint ? Self.defaultFallbackEndpoints : [])
         self.ipv4Endpoint = ipv4Endpoint
         self.directFetcher = directFetcher
         self.systemTunnelDetector = systemTunnelDetector
     }
 
     public func fetchDirect() async throws -> NetworkIdentity {
-        try await directFetcher.fetch(endpoint: endpoint)
+        let candidates = [endpoint] + fallbackEndpoints
+        var lastError: Error?
+        for candidate in candidates {
+            do {
+                return try await directFetcher.fetch(endpoint: candidate)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? NetworkIdentityError.invalidResponse(nil)
     }
 
     public func fetchViaProxy(host: String, port: Int) async throws -> NetworkIdentity {
@@ -182,9 +221,25 @@ public struct NetworkIdentityService: Sendable {
         guard NetworkAddressPolicy.isIPv4(ipv4) else {
             throw NetworkIdentityError.invalidResponse("The proxy did not return an IPv4 address.")
         }
-        let identityURL = endpoint.appendingPathComponent(ipv4)
-        let identityData = try await fetchData(from: identityURL, session: session)
-        return try NetworkIdentityDecoder.decode(identityData)
+        let candidates = [endpoint] + fallbackEndpoints
+        var lastError: Error?
+        var sawRateLimit = false
+        for candidate in candidates {
+            do {
+                let identityURL = Self.lookupURL(for: candidate, ipv4: ipv4)
+                let identityData = try await fetchData(from: identityURL, session: session)
+                return try NetworkIdentityDecoder.decode(identityData)
+            } catch let error as NetworkIdentityError where error == .rateLimited {
+                sawRateLimit = true
+                lastError = error
+            } catch {
+                lastError = error
+            }
+        }
+        if sawRateLimit {
+            throw NetworkIdentityError.rateLimited
+        }
+        throw lastError ?? NetworkIdentityError.invalidResponse(nil)
     }
 
     public func hasActiveSystemTunnel() async -> Bool {
@@ -272,6 +327,7 @@ private struct NetworkIdentityResponse: Decodable {
     let message: String?
     let ip: String?
     let country: String?
+    let countryName: String?
     let countryCode: String?
 
     enum CodingKeys: String, CodingKey {
@@ -279,6 +335,7 @@ private struct NetworkIdentityResponse: Decodable {
         case message
         case ip
         case country
+        case countryName = "country_name"
         case countryCode = "country_code"
     }
 }

@@ -41,10 +41,20 @@ test "$(/usr/libexec/PlistBuddy -c 'Print SUEnableAutomaticChecks' "$APP_BUNDLE/
 APP_TEAM="$(/usr/bin/codesign -dv --verbose=2 "$APP_BUNDLE" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 HELPER_TEAM="$(/usr/bin/codesign -dv --verbose=2 "$APP_BUNDLE/Contents/MacOS/NexoraTUNHelper" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 CORE_TEAM="$(/usr/bin/codesign -dv --verbose=2 "$APP_BUNDLE/Contents/Resources/mihomo" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-if [[ -z "$APP_TEAM" || "$APP_TEAM" == 'not set' || "$APP_TEAM" != "$HELPER_TEAM" || "$APP_TEAM" != "$CORE_TEAM" ]]; then
-  echo "error: the app, TUN helper, and Mihomo must share an Apple signing team" >&2
+SPARKLE_TEAM="$(/usr/bin/codesign -dv --verbose=2 "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -z "$APP_TEAM" || "$APP_TEAM" == 'not set' || "$APP_TEAM" != "$HELPER_TEAM" || "$APP_TEAM" != "$CORE_TEAM" || "$APP_TEAM" != "$SPARKLE_TEAM" ]]; then
+  echo "error: the app, TUN helper, Mihomo, and Sparkle must share an Apple signing team" >&2
   exit 1
 fi
+for signed_target in \
+  "$APP_BUNDLE" \
+  "$APP_BUNDLE/Contents/MacOS/NexoraTUNHelper" \
+  "$APP_BUNDLE/Contents/Resources/mihomo"; do
+  if ! /usr/bin/codesign -dv "$signed_target" 2>&1 | grep -q "flags=.*runtime"; then
+    echo "error: Hardened Runtime must be enabled on $signed_target" >&2
+    exit 1
+  fi
+done
 /usr/bin/hdiutil detach "$MOUNT_DIR" >/dev/null
 rmdir "$MOUNT_DIR"
 trap - EXIT

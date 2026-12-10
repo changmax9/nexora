@@ -24,6 +24,7 @@ public struct AppSettingsView: View {
                 }
 
                 glassSettings
+                startupSettings
                 appearanceSettings
                 languageSettings
                 latencySettings
@@ -73,6 +74,40 @@ public struct AppSettingsView: View {
         }
     }
 
+    private var startupSettings: some View {
+        SettingsGroup(title: store.text(.startup), symbol: "power") {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(store.text(.launchAtLogin))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                    Spacer()
+                    LiquidToggle(isOn: store.launchAtLogin) {
+                        store.setLaunchAtLogin(!store.launchAtLogin)
+                    }
+                    .accessibilityLabel(store.text(.launchAtLogin))
+                    .accessibilityAddTraits(store.launchAtLogin ? .isSelected : [])
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+
+                Divider().opacity(0.12)
+
+                HStack {
+                    Text(store.text(.autoConnectOnLaunch))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                    Spacer()
+                    LiquidToggle(isOn: store.autoConnectOnLaunch) {
+                        store.autoConnectOnLaunch.toggle()
+                    }
+                    .accessibilityLabel(store.text(.autoConnectOnLaunch))
+                    .accessibilityAddTraits(store.autoConnectOnLaunch ? .isSelected : [])
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+            }
+        }
+    }
+
     private var appearanceSettings: some View {
         SettingsGroup(title: store.text(.appearance), symbol: "paintbrush") {
             VStack(spacing: 0) {
@@ -119,32 +154,76 @@ public struct AppSettingsView: View {
     private var latencySettings: some View {
         SettingsGroup(title: store.text(.latencyTesting), symbol: "speedometer") {
             VStack(spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 18) {
-                    Text(store.text(.latencyTestURL))
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                    Spacer()
-                    TextField(LatencyTestPlan.defaultTestURL, text: $latencyTestURLDraft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .modifier(SettingsControlGlass())
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(isLatencyTestURLFocused ? Color.accentColor : .clear, lineWidth: 2)
-                        }
-                        .accessibilityLabel(store.text(.latencyTestURL))
-                        .focused($isLatencyTestURLFocused)
-                        .onSubmit(commitLatencyTestURL)
-                        .onChange(of: isLatencyTestURLFocused) { _, isFocused in
-                            if !isFocused {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 18) {
+                        Text(store.text(.latencyTestURL))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Spacer()
+                        TextField(LatencyTestPlan.defaultTestURL, text: $latencyTestURLDraft)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .modifier(SettingsControlGlass())
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(isLatencyTestURLFocused ? Color.accentColor : .clear, lineWidth: 2)
+                            }
+                            .accessibilityLabel(store.text(.latencyTestURL))
+                            .focused($isLatencyTestURLFocused)
+                            .onSubmit(commitLatencyTestURL)
+                            .onChange(of: isLatencyTestURLFocused) { _, isFocused in
+                                if !isFocused {
+                                    commitLatencyTestURL()
+                                }
+                            }
+                            .frame(maxWidth: 360)
+                    }
+                    HStack(spacing: 6) {
+                        Spacer()
+                        ForEach(LatencyTestPlan.presetURLs) { preset in
+                            let isSelected = store.latencyTestURL == preset.url
+                            Button(preset.title) {
+                                latencyTestURLDraft = preset.url
                                 commitLatencyTestURL()
                             }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(
+                                isSelected
+                                    ? store.accent.color(for: colorScheme).opacity(0.22)
+                                    : Color.primary.opacity(0.06),
+                                in: Capsule(style: .continuous)
+                            )
+                            .foregroundStyle(isSelected ? store.accent.color(for: colorScheme) : .secondary)
                         }
-                        .frame(maxWidth: 360)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
+
+                Divider().opacity(0.12)
+
+                HStack(alignment: .center, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.text(.unifiedDelay))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(store.text(.unifiedDelayHint))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    LiquidToggle(isOn: store.unifiedDelay) {
+                        store.unifiedDelay.toggle()
+                    }
+                    .accessibilityLabel(store.text(.unifiedDelay))
+                    .accessibilityAddTraits(store.unifiedDelay ? .isSelected : [])
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
 
                 Divider().opacity(0.12)
 
@@ -156,7 +235,9 @@ public struct AppSettingsView: View {
                         Button {
                             store.latencyTestTimeoutMilliseconds -= 500
                         } label: {
-                            Image(systemName: "minus").frame(width: 28, height: 28)
+                            Image(systemName: "minus")
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
                         }
                         .disabled(store.latencyTestTimeoutMilliseconds <= LatencyTestSettings.minimumTimeoutMilliseconds)
                         .accessibilityLabel("\(store.text(.latencyTestTimeout)) − 500 ms")
@@ -167,7 +248,9 @@ public struct AppSettingsView: View {
                         Button {
                             store.latencyTestTimeoutMilliseconds += 500
                         } label: {
-                            Image(systemName: "plus").frame(width: 28, height: 28)
+                            Image(systemName: "plus")
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
                         }
                         .disabled(store.latencyTestTimeoutMilliseconds >= LatencyTestSettings.maximumTimeoutMilliseconds)
                         .accessibilityLabel("\(store.text(.latencyTestTimeout)) + 500 ms")
@@ -182,6 +265,7 @@ public struct AppSettingsView: View {
         }
         .onAppear {
             latencyTestURLDraft = store.latencyTestURL
+            store.refreshLaunchAtLoginStatus()
         }
         .onDisappear(perform: commitLatencyTestURL)
     }
@@ -347,6 +431,7 @@ private struct AccentColorPicker: View {
                                 )
                         }
                         .scaleEffect(isSelected ? 1 : 0.94)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .help(accent.title)

@@ -108,11 +108,27 @@ enum LatencyTestTargetResolver {
     }
 }
 
+public struct LatencyTestURLPreset: Identifiable, Equatable, Sendable {
+    public var id: String { url }
+    public let title: String
+    public let url: String
+
+    public init(title: String, url: String) {
+        self.title = title
+        self.url = url
+    }
+}
+
 public enum LatencyTestPlan {
     public static let maximumConcurrentGroupTests = 2
     public static let maximumConcurrentFallbackTests = 8
     public static let defaultTestURL = "http://www.gstatic.com/generate_204"
     public static let defaultTimeoutMilliseconds = 5_000
+    public static let presetURLs: [LatencyTestURLPreset] = [
+        LatencyTestURLPreset(title: "Google", url: "http://www.gstatic.com/generate_204"),
+        LatencyTestURLPreset(title: "Cloudflare", url: "http://cp.cloudflare.com/generate_204"),
+        LatencyTestURLPreset(title: "Apple", url: "http://captive.apple.com/hotspot-detect.html"),
+    ]
 }
 
 struct LatencyTestSettings: Equatable, Sendable {
@@ -282,5 +298,50 @@ struct LatencyTestProgress: Equatable, Sendable {
 
     var text: String {
         "Testing \(completed)/\(total)"
+    }
+}
+
+enum ProxyConnectionClosePlan: Equatable, Sendable {
+    case closeAll
+    case closeSpecific([String])
+    case none
+
+    private static let directChains: Set<String> = ["DIRECT", "REJECT", "PASS", "COMPATIBLE"]
+
+    static func plan(entries: [ConnectionEntry], targetGroups: [String]) -> Self {
+        guard !entries.isEmpty else { return .closeAll }
+        let targetSet = Set(targetGroups)
+        var affectedIDs: [String] = []
+        var hasPreservedConnection = false
+        var hasUnidentifiableAffected = false
+
+        for entry in entries {
+            let hops = entry.chain
+                .split(separator: "/")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let isDirectOnly = !hops.isEmpty && hops.allSatisfy { Self.directChains.contains($0.uppercased()) }
+            if isDirectOnly {
+                hasPreservedConnection = true
+                continue
+            }
+            let touchesTarget = targetSet.contains("GLOBAL")
+                || hops.contains(where: { targetSet.contains($0) })
+                || hops.isEmpty
+            if touchesTarget {
+                if let remoteID = entry.remoteID {
+                    affectedIDs.append(remoteID)
+                } else {
+                    hasUnidentifiableAffected = true
+                }
+            } else {
+                hasPreservedConnection = true
+            }
+        }
+
+        if hasUnidentifiableAffected || !hasPreservedConnection {
+            return .closeAll
+        }
+        return affectedIDs.isEmpty ? .none : .closeSpecific(affectedIDs)
     }
 }

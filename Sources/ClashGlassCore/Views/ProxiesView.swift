@@ -17,6 +17,7 @@ struct ProxiesView: View {
     @Environment(\.clashGlassReduceMotion) private var reduceMotion
 
     var body: some View {
+        let groups = filteredGroups
         FeaturePage(
             searchText: $query,
             placeholder: "\(store.text(.search)) \(store.text(.proxies))",
@@ -46,7 +47,7 @@ struct ProxiesView: View {
                             )
                         } else {
                             StatusChip(
-                                text: "\(Set(filteredGroups.flatMap(\.nodes).filter { !$0.isGroup }.map(\.name)).count) \(store.text(.nodes))",
+                                text: "\(Set(groups.flatMap(\.nodes).filter { !$0.isGroup }.map(\.name)).count) \(store.text(.nodes))",
                                 symbol: "point.3.connected.trianglepath.dotted"
                             )
                         }
@@ -58,12 +59,12 @@ struct ProxiesView: View {
                     ) { $0.title(language: store.language) }
                 }
 
-                if filteredGroups.isEmpty {
+                if groups.isEmpty {
                     EmptyGlassState(title: store.text(.noProxyNodes), symbol: "point.3.connected.trianglepath.dotted")
                 } else if displayMode == .tab {
-                    tabContent
+                    tabContent(groups)
                 } else {
-                    listContent
+                    listContent(groups)
                 }
             }
         }
@@ -96,7 +97,11 @@ struct ProxiesView: View {
 
     private var filteredGroups: [ProxyGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.selectedProfileProxyGroups.compactMap { group in
+        let modeFilteredGroups = ProxiesGroupVisibilityPolicy.visibleGroups(
+            from: store.selectedProfileProxyGroups,
+            mode: store.selectedMode
+        )
+        return modeFilteredGroups.compactMap { group in
             let groupMatchesQuery = trimmed.isEmpty
                 || group.name.localizedCaseInsensitiveContains(trimmed)
             let nodes = group.nodes.filter {
@@ -117,48 +122,52 @@ struct ProxiesView: View {
         }
     }
 
-    private var tabContent: some View {
+    private func tabContent(_ groups: [ProxyGroup]) -> some View {
         let palette = GlassPalette(colorScheme: colorScheme)
         return VStack(alignment: .leading, spacing: 14) {
-            ForEach(filteredGroups) { group in
+            ForEach(groups) { group in
                 let isExpanded = expansionState.isExpanded(group.name)
                 GlassCard(radius: 16, padding: 0) {
                     VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "square.stack.3d.down.right.fill")
-                                .font(.system(size: 15, weight: .bold))
-                            Text(group.name)
-                                .font(.system(size: 15, weight: .bold, design: .rounded))
-                            StatusChip(
-                                text: group.kind.isAutomatic
-                                    ? "\(store.text(.automatic)) · \(store.language.localizedProxyType(group.policy))"
-                                    : store.language.localizedProxyType(group.policy),
-                                symbol: group.kind.isAutomatic ? "bolt.horizontal.circle" : nil,
-                                tint: palette.rose
-                            )
-                            Spacer()
-                            StatusChip(text: "\(group.nodes.count)", symbol: "server.rack")
-                            Button {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.78)) {
-                                    expansionState.toggle(group.name)
-                                }
-                            } label: {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) {
+                                expansionState.toggle(group.name)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "square.stack.3d.down.right.fill")
+                                    .font(.system(size: 15, weight: .bold))
+                                Text(group.name)
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                StatusChip(
+                                    text: group.kind.isAutomatic
+                                        ? "\(store.text(.automatic)) · \(store.language.localizedProxyType(group.policy))"
+                                        : store.language.localizedProxyType(group.policy),
+                                    symbol: group.kind.isAutomatic ? "bolt.horizontal.circle" : nil,
+                                    tint: palette.rose
+                                )
+                                Spacer()
+                                StatusChip(text: "\(group.nodes.count)", symbol: "server.rack")
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 11, weight: .bold))
                                     .frame(width: 24, height: 24)
                                     .rotationEffect(.degrees(isExpanded ? 0 : -90))
                             }
-                            .buttonStyle(.plain)
-                            .contentShape(Circle())
-                            .help(
-                                "\(isExpanded ? store.text(.collapse) : store.text(.expand)) \(group.name)"
-                            )
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(palette.secondaryText)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
+                        .buttonStyle(.plain)
+                        .help(
+                            "\(isExpanded ? store.text(.collapse) : store.text(.expand)) \(group.name)"
+                        )
+                        .accessibilityLabel(
+                            "\(isExpanded ? store.text(.collapse) : store.text(.expand)) \(group.name)"
+                        )
 
-                        if isExpanded {
+                        ClippedDisclosureContent(isExpanded: isExpanded) {
                             Divider().opacity(0.16)
 
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 176), spacing: 10)], spacing: 10) {
@@ -175,11 +184,6 @@ struct ProxiesView: View {
                                 }
                             }
                             .padding(12)
-                            .transition(
-                                .opacity.combined(
-                                    with: .move(edge: .top)
-                                )
-                            )
                         }
                     }
                 }
@@ -187,10 +191,10 @@ struct ProxiesView: View {
         }
     }
 
-    private var listContent: some View {
+    private func listContent(_ groups: [ProxyGroup]) -> some View {
         GlassCard(radius: 16, padding: 0) {
             VStack(spacing: 0) {
-                ForEach(filteredGroups) { group in
+                ForEach(groups) { group in
                     ForEach(group.nodes) { node in
                         ProxyNodeRow(
                             group: group.name,
@@ -214,6 +218,14 @@ struct ProxiesView: View {
         case .tab: store.text(.tab)
         case .list: store.text(.list)
         }
+    }
+}
+
+enum ProxiesGroupVisibilityPolicy {
+    static func visibleGroups(from groups: [ProxyGroup], mode: OutboundMode) -> [ProxyGroup] {
+        guard mode != .global else { return groups }
+        let nonGlobal = groups.filter { $0.name != "GLOBAL" }
+        return nonGlobal.isEmpty ? groups : nonGlobal
     }
 }
 
@@ -258,8 +270,10 @@ private struct ProxyNodeCard: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(node.isSelected ? palette.selectionStroke : palette.cardStroke, lineWidth: 1)
             }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .scaleEffect(isHovering && !reduceMotion ? 1.018 : 1)
         .offset(y: isHovering && !reduceMotion ? -1.5 : 0)
         .brightness(isHovering ? 0.02 : 0)
@@ -280,10 +294,7 @@ private struct ProxyNodeCard: View {
     }
 
     private func latencyColor(palette: GlassPalette) -> Color {
-        guard let latency = node.latency else {
-            return palette.tertiaryText
-        }
-        return latency < 180 ? palette.green : .orange
+        palette.latencyColor(for: node.latency)
     }
 }
 
@@ -328,8 +339,10 @@ private struct ProxyNodeRow: View {
                     : isHovering ? palette.selectionHover : Color.clear,
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onHover { isHovering = $0 }
         .animation(
             reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.76),
@@ -342,9 +355,6 @@ private struct ProxyNodeRow: View {
     }
 
     private func latencyColor(palette: GlassPalette) -> Color {
-        guard let latency = node.latency else {
-            return palette.tertiaryText
-        }
-        return latency < 180 ? palette.green : .orange
+        palette.latencyColor(for: node.latency)
     }
 }
