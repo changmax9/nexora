@@ -1,0 +1,46 @@
+<h3>后台自动更新与推送</h3>
+<ul>
+  <li>默认开启后台自动更新：新版本发布后自动在后台静默下载并校验 EdDSA 签名，在应用空闲、系统休眠唤醒或退出时静默完成安装并自动恢复连接，无需手动干预（可在「设置 → 关于」随时关闭）。</li>
+  <li>支持通过版本公告联动立即触发后台更新检查，缩短推送等待时间。</li>
+</ul>
+<h3>Wi-Fi 自动化与启动体验</h3>
+<ul>
+  <li>新增 Wi-Fi 网络自动化规则：根据当前连接的 Wi-Fi SSID 自动切换出站模式（直连 / 规则 / 全局），离开该网络时可自动恢复原模式。</li>
+  <li>新增启动与驻留选项：支持开机启动、启动时自动连接，以及关闭主窗口后隐藏程序坞图标仅在菜单栏运行。</li>
+</ul>
+<h3>连接、恢复与内核升级</h3>
+<ul>
+  <li>内置 Mihomo 内核升级至 v1.19.35-nexora.1（Go 1.27.5 与最新安全依赖构建），并完善 TUN 默认 MTU、DNS 引导配置与网络抖动/休眠唤醒恢复。</li>
+  <li>点击「启动」自动开启并核对系统代理，连接后仍可单独关闭，TUN 保持独立控制；退出前会等待系统代理恢复并支持失败重试。</li>
+  <li>切换配置或修改分流前先校验，失败时自动尝试恢复原配置、模式与系统代理；节点与规则在确认生效后保存，非 TUN 下订阅更新支持热重载减少断流。</li>
+</ul>
+<h3>界面与响应速度</h3>
+<ul>
+  <li>仪表盘与设置升级为更清透的液态玻璃控件，菜单栏重构为原生 macOS 系统菜单，支持快速切换模式、TUN 与节点分组，取消或失败不再触发内核重启。</li>
+  <li>「代理」页新增单节点延迟测试、按延迟排序与更全面的地区代码识别；配置处理、系统代理命令、连接搜索与按应用分组移至后台线程。</li>
+  <li>新增匿名版本统计开关（默认开启，可在「设置 → 关于」关闭）：每天最多上报 1 次版本号、macOS 主版本、芯片架构与 TUN 状态聚合计数，不收集 IP、设备标识或代理数据。</li>
+</ul>
+<h3>Automatic Background Updates</h3>
+<ul>
+  <li>Automatic background updates are now enabled by default: Nexora silently downloads and EdDSA-verifies signed releases in the background, installing them automatically when idle, on system wake, or on quit, and reconnecting your previous session automatically (toggleable in Settings → About).</li>
+  <li>Update announcements can immediately trigger a background update check so new releases reach you faster.</li>
+</ul>
+<h3>Wi-Fi Automation and Startup</h3>
+<ul>
+  <li>Added Wi-Fi network automation rules to automatically switch outbound mode (Direct / Rule / Global) by SSID, with optional restoration when leaving the network.</li>
+  <li>Added Launch at Login, Auto-Connect on Launch, and Hide Dock Icon When Closed options in Settings.</li>
+</ul>
+<h3>Connections, Recovery, and Core Upgrade</h3>
+<ul>
+  <li>Upgraded the bundled Mihomo core to v1.19.35-nexora.1 (built with Go 1.27.5 and updated dependencies), with improved TUN defaults, DNS bootstrap configuration, and wake/roaming recovery.</li>
+  <li>Start automatically enables and verifies the system proxy while keeping TUN independent; quitting waits for proxy restoration with retry support on failure.</li>
+  <li>Profile switches and routing updates are validated before applying and rolled back on failure, with hot-reload support for non-TUN subscription updates.</li>
+</ul>
+<h3>Interface and Responsiveness</h3>
+<ul>
+  <li>Refreshed the dashboard and settings with clearer Liquid Glass controls and replaced the menu bar popover with a native macOS menu.</li>
+  <li>Added single-node latency testing, latency sorting, and broader region detection on Proxies; moved config processing, system proxy commands, connection search, and app grouping off the main thread.</li>
+  <li>Added an opt-out Anonymous Version Stats setting (Settings → About) sending at most one daily aggregate count of app version, macOS major version, architecture, and TUN state — never IP, device ID, or proxy data.</li>
+</ul>
+<p>适用于配备 Apple 芯片、运行 macOS 15 或更高版本的 Mac。社区版使用 Apple Development 证书签名，未经 Apple 公证。</p>
+<p>For Apple Silicon Macs running macOS 15 or later. The community build uses an Apple Development certificate and has not been notarized by Apple.</p>

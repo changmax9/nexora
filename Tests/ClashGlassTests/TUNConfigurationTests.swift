@@ -171,6 +171,7 @@ func tunBoundaryRejectsProviderPathEscape(_ path: String) {
 final class FakePrivilegedTUNRuntime: PrivilegedTUNRuntime {
     var isRunning = false { didSet { onRunningChange?(isRunning) } }
     var onRunningChange: ((Bool) -> Void)?
+    var onStart: ((Data) -> Void)?
     var onUnexpectedTermination: ((String) -> Void)?
     var output = ""
     func runtimeOutput() async -> String { output }
@@ -184,6 +185,7 @@ final class FakePrivilegedTUNRuntime: PrivilegedTUNRuntime {
     func start(configuration: Data) async throws {
         startCount += 1
         if rejectStart { throw TUNServiceError("fixture: privileged launch rejected") }
+        onStart?(configuration)
         isRunning = true
     }
     func stop() async { stopCount += 1; isRunning = false }
@@ -647,6 +649,13 @@ private final class FakeTUNHelperSession: TUNHelperSession, @unchecked Sendable 
     geo-auto-update: true
     geo-update-interval: 1
     external-doh-server: https://evil.example/dns
+    ntp:
+      enable: true
+      server: evil.ntp.example
+      write-to-system: true
+    tls:
+      custom-certifactes:
+        - "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
     ebpf:
       redirect-to-tun: [eth0]
     proxies: []
@@ -661,6 +670,8 @@ private final class FakeTUNHelperSession: TUNHelperSession, @unchecked Sendable 
     #expect(root["geo-auto-update"] == nil)
     #expect(root["geo-update-interval"] == nil)
     #expect(root["external-doh-server"] == nil)
+    #expect(root["ntp"] == nil)
+    #expect(root["tls"] == nil)
     #expect(root["ebpf"] == nil)
     #expect(root["redir-port"]?.int == 0)
     #expect(root["tproxy-port"]?.int == 0)
@@ -699,4 +710,23 @@ private final class FakeTUNHelperSession: TUNHelperSession, @unchecked Sendable 
     #expect(throws: (any Error).self) {
         try TUNConfiguration.normalized(yaml: pemBypass, secret: secret)
     }
+}
+
+@MainActor
+@Test func privilegedStopRetainsAnUnconfirmedSessionUntilRetry() async throws {
+    let session = FakeTUNHelperSession(livenessSequence: [
+        TUNLiveness(running: true, processIdentifier: 4242),
+        TUNLiveness(running: true, processIdentifier: 4242),
+        TUNLiveness(running: false, processIdentifier: 0),
+    ])
+    let service = PrivilegedTUNService(
+        daemon: FakeTUNDaemonManager(), requirementProvider: { "anchor apple generic" },
+        sessionFactory: { _ in session }, monitorInterval: .seconds(30)
+    )
+    try await service.start(configuration: Data("ok".utf8))
+    defer { service.invalidate() }
+    await service.stop()
+    #expect(service.isRunning && session.invalidateCount == 0)
+    await service.stop()
+    #expect(!service.isRunning && session.invalidateCount == 1 && session.stopCount == 2)
 }

@@ -114,6 +114,21 @@ struct TileGlassBackground: View {
     }
 }
 
+struct TileGlassLayerPlan: Equatable, Sendable {
+    let rendersClearLayer: Bool
+    let rendersRegularLayer: Bool
+    let regularOpacity: Double
+
+    static func resolve(blurStrength: Double) -> Self {
+        let clamped = GlassAppearance.normalized(blurStrength)
+        return TileGlassLayerPlan(
+            rendersClearLayer: clamped < 1,
+            rendersRegularLayer: clamped > 0,
+            regularOpacity: clamped
+        )
+    }
+}
+
 /// The same material blend is shared by the window and its cards.
 struct TileGlassSurface: ViewModifier {
     var radius: CGFloat
@@ -128,6 +143,7 @@ struct TileGlassSurface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let palette = GlassPalette(colorScheme: colorScheme)
+        let layers = TileGlassLayerPlan.resolve(blurStrength: appearance.blurStrength)
         Group {
             if reduceTransparency {
                 content.background(palette.background, in: shape)
@@ -135,20 +151,27 @@ struct TileGlassSurface: ViewModifier {
                 content
                     .background {
                         ZStack {
-                            Color.clear
-                                .glassEffect(.clear.interactive(interactive && !reduceMotion), in: shape)
-                                .opacity(appearance.blurStrength == 1 ? 0 : 1)
-                            Color.clear
-                                .glassEffect(.regular.interactive(interactive && !reduceMotion), in: shape)
-                                .opacity(appearance.blurStrength)
+                            if layers.rendersClearLayer {
+                                Color.clear
+                                    .glassEffect(.clear.interactive(interactive && !reduceMotion), in: shape)
+                            }
+                            if layers.rendersRegularLayer {
+                                Color.clear
+                                    .glassEffect(.regular.interactive(interactive && !reduceMotion), in: shape)
+                                    .opacity(layers.regularOpacity)
+                            }
                         }
                     }
             } else {
                 content
                     .background {
                         ZStack {
-                            shape.fill(.ultraThinMaterial)
-                            shape.fill(.regularMaterial).opacity(appearance.blurStrength)
+                            if layers.rendersClearLayer {
+                                shape.fill(.ultraThinMaterial)
+                            }
+                            if layers.rendersRegularLayer {
+                                shape.fill(.regularMaterial).opacity(layers.regularOpacity)
+                            }
                         }
                     }
             }

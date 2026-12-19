@@ -6,6 +6,21 @@ import Security
 // All process ownership is confined to this queue. There is no arbitrary command,
 // executable path, destination path, or PID operation in the XPC interface.
 final class Runtime: @unchecked Sendable {
+    static let goMemoryLimit = "128MiB"
+    static let goGC = "50"
+    static let privilegedPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+    // Keep the privileged child environment minimal and deterministic: never inherit
+    // arbitrary environment variables from the daemon's parent process.
+    static func childEnvironment(homeDirectoryPath: String) -> [String: String] {
+        [
+            "PATH": privilegedPath,
+            "HOME": homeDirectoryPath,
+            "GOMEMLIMIT": goMemoryLimit,
+            "GOGC": goGC,
+        ]
+    }
+
     let queue = DispatchQueue(label: "com.maxchang.Nexora.TUNHelper.runtime")
     private let teamIdentifier: String
     private let executableSnapshot: TUNExecutableSnapshot
@@ -137,7 +152,7 @@ final class Runtime: @unchecked Sendable {
             let pipe = Pipe()
             child.executableURL = core
             child.arguments = ["-m", "-d", directory.path, "-f", config.path]
-            child.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": directory.path]
+            child.environment = Self.childEnvironment(homeDirectoryPath: directory.path)
             child.standardOutput = pipe
             child.standardError = pipe
             pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -146,7 +161,9 @@ final class Runtime: @unchecked Sendable {
                 self?.queue.async { [weak self] in
                     guard let self else { return }
                     self.output.append(chunk)
-                    if self.output.count > 65_536 { self.output = self.output.suffix(65_536) }
+                    if self.output.count > 65_536 {
+                        self.output = Data(self.output.suffix(65_536))
+                    }
                 }
             }
             try child.run()
@@ -238,6 +255,13 @@ final class Runtime: @unchecked Sendable {
             throw TUNServiceError("Expected a regular file for \(source.lastPathComponent).")
         }
 
+        // On APFS same-volume launches, create an independent root-owned copy-on-write
+        // clone without following symlinks or copying source ownership/ACLs. Fall back
+        // to explicit byte-by-byte copying across filesystems or unsupported volumes.
+        if tryCloneRegularFile(sourceFD: sourceFD, to: destination, permissions: permissions) {
+            return
+        }
+
         let destFD = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, permissions)
         guard destFD >= 0 else {
             throw TUNServiceError("Could not create private \(destination.lastPathComponent) copy.")
@@ -272,9 +296,35 @@ final class Runtime: @unchecked Sendable {
         closedDest = true
     }
 
+    private static func tryCloneRegularFile(sourceFD: Int32, to destination: URL, permissions: mode_t) -> Bool {
+        let parentPath = destination.deletingLastPathComponent().path
+        let dirFD = Darwin.open(parentPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard dirFD >= 0 else { return false }
+        defer { Darwin.close(dirFD) }
+
+        let flags = UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)
+        guard fclonefileat(sourceFD, dirFD, destination.lastPathComponent, flags) == 0 else {
+            return false
+        }
+        let clonedFD = Darwin.open(destination.path, O_RDONLY | O_NOFOLLOW)
+        guard clonedFD >= 0 else {
+            _ = Darwin.unlink(destination.path)
+            return false
+        }
+        defer { Darwin.close(clonedFD) }
+        var clonedStat = stat()
+        guard fstat(clonedFD, &clonedStat) == 0,
+              (clonedStat.st_mode & S_IFMT) == S_IFREG,
+              fchmod(clonedFD, permissions) == 0 else {
+            _ = Darwin.unlink(destination.path)
+            return false
+        }
+        return true
+    }
+
     func status(owner: UUID) -> (Bool, String) {
         guard self.owner == owner else { return (false, "TUN session is not running.") }
-        return (process?.isRunning == true, String(data: output, encoding: .utf8) ?? "")
+        return (process?.isRunning == true, String(decoding: output, as: UTF8.self))
     }
 
     func health(owner: UUID) -> (Bool, Int32) {
@@ -285,6 +335,16 @@ final class Runtime: @unchecked Sendable {
     func flushDNSCache(owner: UUID) {
         guard self.owner == owner, process?.isRunning == true else { return }
         Self.flushSystemDNSCache()
+    }
+
+    func verifiedListeningPorts(owner: UUID, encodedPorts: Data) -> Data {
+        guard self.owner == owner, let process, process.isRunning else { return Data() }
+        let requested = TUNListeningPortInspector.decodePorts(encodedPorts)
+        let verified = TUNListeningPortInspector.listeningTCPPorts(
+            pid: process.processIdentifier,
+            matching: requested
+        )
+        return TUNListeningPortInspector.encodePorts(Array(verified))
     }
 }
 
@@ -307,6 +367,9 @@ final class Session: NSObject, TUNHelperProtocol, @unchecked Sendable {
     }
     func flushDNSCache(reply: @escaping @Sendable () -> Void) {
         runtime.queue.sync { runtime.flushDNSCache(owner: id); reply() }
+    }
+    func verifiedListeningPorts(for encodedPorts: Data, reply: @escaping @Sendable (Data) -> Void) {
+        runtime.queue.sync { reply(runtime.verifiedListeningPorts(owner: id, encodedPorts: encodedPorts)) }
     }
     func invalidate() { runtime.endSession(id) }
 }

@@ -8,12 +8,15 @@
 2. 先写清触发条件和可观察的结果。比如“连续打开菜单栏面板，冷却期间公网查询次数保持不变”，以及“切到有线网络后，旧服务恢复原代理，新服务保留自己的绕过列表”。用能区分正确和错误行为的用例验证。
 3. 沿现有职责修改。SwiftUI 视图传达用户意图，`AppStore` 协调运行态和任务，服务层负责系统调用、文件和控制器请求。主窗口、菜单栏和快捷指令应走同一条状态变更路径。
 
+运行控制相关的代码入口和验证场景见 [1.3.0 架构与升级验证](architecture-1.3.0.md)。
+
 ## 玻璃 UI
 
 | 正在改什么 | 从哪里开始 | 修改时保留什么 |
 | --- | --- | --- |
 | 窗口、卡片和玻璃强度 | `Support/GlassAppearance.swift`、`Support/LiquidGlass.swift` | 使用 `GlassCard`、`GlassPalette`、`TileGlassSurface`。macOS 26 及以上走原生玻璃，旧系统走已有材质回退。模糊强度只作用于背景，正文和图标保持清晰。 |
 | 工具栏、按钮、分段选择 | `Support/LiquidControls.swift`、`Views/SharedFeatureViews.swift` | 相同动作复用同一控件。Core Status 和 Quick Edit 共用 34 pt 可见方块、40 pt 点击区、11 pt 圆角和同一条中心线。颜色沿用现有浅色、深色和状态分支。 |
+| 清透玻璃控件 | `Support/LiquidControlSurface.swift`、`Support/LiquidToggle.swift` | 按钮用 `LiquidGlassButtonStyle`，密集列表用 `LiquidRowStyle`，输入框用 `LiquidFieldSurface`。淡色放在透明玻璃背后，只对外侧阴影做模糊。保留原生编辑器和焦点，分段和侧栏只保留一块选中底板，悬停只改变文字或图标。列表只给选中行绘制玻璃，其他行用淡色反馈。 |
 | 下拉选择和搜索 | `Views/LanguageGlassSelector.swift`、`Views/RoutingView.swift` | 保留按钮锚点、当前项勾选、长名称完整提示以及键盘退出。长列表让结果区滚动，搜索框留在顶部。输入、清空、无匹配和重开都能回到可预测的状态。 |
 | 窗口布局 | `Support/AppChromeLayoutMetrics.swift`、`Views/ContentView.swift` | 沿用系统圆体、页面边距和导航栏。先看 900 × 600 pt 最小窗口，再看宽窗口。长本地化文本、卡片阴影和弹窗边缘都要有空间。 |
 
@@ -23,7 +26,7 @@
 
 - **普通控件**继承 `clashGlassReduceMotion`。系统或应用内任一“减少动态效果”开启时，去掉缩放和位移，保留选中勾、描边和文字反馈。分段或模式行只动选中指示器，标签保持稳定。
 - **主窗口弹层**沿用 `ContentView.modalOverlay`。正常打开时从 0.96 倍、向下 8 pt 回到原位，使用 0.32 秒无回弹弹簧。关闭用 0.16 秒收起。减少动态效果时仅做 0.12 秒透明度过渡。模态期间底层内容退出点击和辅助功能导航。
-- **菜单栏面板**由 `MenuBarPanelController` 和 `MenuBarPanelMotion` 统一驱动窗口透明度，打开 0.30 秒、关闭 0.24 秒。快速连续开关时只允许最后一次动画完成回调更改可见状态，避免已重新打开的面板又被旧回调关闭。
+- **菜单栏菜单**由 `MenuBarPanelController` 驱动原生 `NSMenu`。打开菜单只读刷新当前节点，取消或失败不得触发内核重启；关闭时取消在途刷新任务。
 - **页面切换**遵循 `PageNavigationTransitionPolicy`。标题可过渡，持续更新的流量图、连接列表和搜索结果保持稳定。动画绑定到触发它的状态值。
 - **验收交互**时试一次键盘和鼠标，检查浅色、深色、减少动态效果及减少透明度。搜索框要能输入和清除中文，编辑期间保留输入法组合文本、光标和选区。
 

@@ -78,6 +78,18 @@ struct FeaturePage<Content: View>: View {
                 .scrollContentBackground(.hidden)
                 .background(Color.clear)
                 .scrollIndicators(.hidden)
+                .mask(alignment: .top) {
+                    // Keep the fade strictly shorter than topInset (28 pt) so unscrolled content stays crisp.
+                    VStack(spacing: 0) {
+                        LinearGradient(
+                            colors: [.clear, .black],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 18)
+                        Color.black
+                    }
+                }
             }
         }
     }
@@ -154,7 +166,6 @@ struct FeaturePage<Content: View>: View {
                     action: action.action
                 )
                 .disabled(action.isDisabled)
-                .opacity(action.isDisabled ? 0.55 : 1)
             }
             if let toolbarTrailing {
                 toolbarTrailing
@@ -176,6 +187,7 @@ struct SearchCapsule: View {
     @Binding var text: String
     let placeholder: String
     var clearLabel: String = AppLanguage.system.text(.clearSearch)
+    @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -185,11 +197,13 @@ struct SearchCapsule: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.tertiaryText)
             TextField(placeholder, text: $text)
+                .focused($focused)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
             if !text.isEmpty {
                 Button {
                     text = ""
+                    focused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12, weight: .semibold))
@@ -197,87 +211,55 @@ struct SearchCapsule: View {
                         .frame(width: 22, height: 22)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidRowStyle(radius: 11))
                 .accessibilityLabel(clearLabel)
             }
         }
         .padding(.horizontal, 12)
         .frame(height: 32)
-        .background {
-            LiquidGlassSurface(radius: 16, padding: 0) {
-                Color.clear
-            }
-        }
+        .modifier(LiquidFieldSurface(radius: 16, focused: focused))
     }
 }
 
-struct PillSegment<Value: Hashable & Identifiable>: View where Value.ID == Value {
+struct PillSegment<Value: Identifiable>: View {
     let values: [Value]
-    @Binding var selection: Value
+    @Binding var selection: Value.ID
+    var compact = false
     let title: (Value) -> String
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @Namespace private var selectionNamespace
-    @State private var hoveredValue: Value?
+    @State private var hovered: Value.ID?
 
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(values) { value in
+                let selected = selection == value.id
                 Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.78)) {
-                        selection = value
-                    }
+                    selection = value.id
                 } label: {
                     Text(title(value))
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(selection == value ? palette.brown : palette.secondaryText)
-                        .frame(height: 26)
-                        .padding(.horizontal, 10)
-                        .background {
-                            if selection == value {
-                                selectedSurface
-                                    .matchedGeometryEffect(id: "selection", in: selectionNamespace)
-                            } else if hoveredValue == value {
-                                Capsule(style: .continuous)
-                                    .fill(palette.selectionHover)
-                            }
-                        }
-                        .contentShape(Capsule(style: .continuous))
+                        .font(.system(size: compact ? 11 : 12, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .frame(height: compact ? 25 : 27)
+                        .padding(.horizontal, compact ? 12 : 11)
                 }
-                .buttonStyle(.plain)
-                .contentShape(Capsule(style: .continuous))
-                .scaleEffect(hoveredValue == value && !reduceMotion ? 1.025 : 1)
-                .onHover { hovering in
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.76)) {
-                        if hovering {
-                            hoveredValue = value
-                        } else if hoveredValue == value {
-                            hoveredValue = nil
-                        }
-                    }
+                .buttonStyle(LiquidChoiceStyle(selected: selected, hovering: hovered == value.id))
+                .liquidSelectionAnchor(selected)
+                .onHover { inside in
+                    if inside { hovered = value.id }
+                    else if hovered == value.id { hovered = nil }
                 }
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .modifier(LiquidSelectionTrack {
+            Color.clear.modifier(LiquidControlSurface(
+                radius: 16, tint: palette.rose.opacity(colorScheme == .dark ? 0.42 : 0.31),
+                highlighted: hovered == selection
+            ))
+        })
         .padding(3)
-        .background {
-            Capsule(style: .continuous)
-                .fill(palette.selectionTrack)
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(palette.selectionStroke.opacity(0.48), lineWidth: 0.8)
-                }
-        }
-    }
-
-    private var selectedSurface: some View {
-        let palette = GlassPalette(colorScheme: colorScheme)
-        return Capsule(style: .continuous)
-            .fill(palette.selectionFill)
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(palette.selectionStroke, lineWidth: 0.8)
-            }
+        .background { LiquidControlWell(radius: 17) }
     }
 }
 
@@ -308,7 +290,7 @@ struct EmptyGlassState: View {
     let symbol: String
 
     var body: some View {
-        GlassCard(radius: 16, padding: 26) {
+        GlassCard(radius: 16, padding: 26, interactive: false) {
             VStack(spacing: 10) {
                 Image(systemName: symbol)
                     .font(.system(size: 28, weight: .bold))

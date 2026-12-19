@@ -75,16 +75,10 @@ public struct MenuBarPanelView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 6)
-                if store.isRuntimeTransitioning {
-                    ProgressView().controlSize(.small)
-                        .frame(width: 52, height: 36)
-                } else {
-                    LiquidToggle(isOn: store.isStarted) {
-                        Task { await store.toggleRuntime(configPath: store.configPath) }
-                    }
-                    .frame(width: 52, height: 36)
-                    .accessibilityLabel("VPN")
+                LiquidToggle(title: "VPN", isOn: store.isStarted) {
+                    Task { await store.toggleRuntime(configPath: store.configPath) }
                 }
+                .disabled(store.isRuntimeTransitioning)
             }
             Divider().opacity(0.6)
             VStack(alignment: .leading, spacing: 4) {
@@ -150,6 +144,9 @@ public struct MenuBarPanelView: View {
                             .frame(maxWidth: 150, alignment: .trailing)
                     }
                     .menuStyle(.borderlessButton)
+                    .padding(.horizontal, 7)
+                    .frame(height: 24)
+                    .modifier(LiquidFieldSurface(radius: 9, focused: false))
                     .fixedSize(horizontal: false, vertical: true)
                     .help(selector.name)
                 }
@@ -169,7 +166,7 @@ public struct MenuBarPanelView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassButtonStyle(radius: 8))
                 .disabled(store.isRuntimeTransitioning || isRefreshingNodes || store.isLatencyTesting)
                 .help(store.text(.delayTest))
                 .accessibilityLabel(store.text(.delayTest))
@@ -192,19 +189,14 @@ public struct MenuBarPanelView: View {
                             .frame(width: 18, height: 22)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidRowStyle(radius: 9))
                     .accessibilityLabel(store.text(.clearSearch))
                 }
             }
-                .font(.system(size: 12))
-                .padding(.horizontal, 9)
-                .frame(height: MenuBarQuickAccessPolicy.searchHeight)
-                .background { TileGlassBackground(radius: 8) }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(isSearchEditing ? 0.65 : 0), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
+            .font(.system(size: 12))
+            .padding(.horizontal, 9)
+            .frame(height: MenuBarQuickAccessPolicy.searchHeight)
+            .modifier(LiquidFieldSurface(radius: 8, focused: isSearchEditing))
 
             ScrollViewReader { scrollProxy in
                 ScrollView(.vertical) {
@@ -272,8 +264,6 @@ private struct MenuBarProxyRow: View {
     let node: ProxyNode
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @State private var isHovering = false
 
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
@@ -298,12 +288,9 @@ private struct MenuBarProxyRow: View {
             .padding(.horizontal, 9)
             .frame(height: 34)
             .contentShape(Rectangle())
-            .background(node.isSelected ? palette.selectionFill : isHovering ? palette.cardFill : .clear, in: .rect(cornerRadius: 8))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidRowStyle(radius: 8, selected: node.isSelected))
         .help(node.name)
         .accessibilityAddTraits(node.isSelected ? .isSelected : [])
-        .onHover { isHovering = $0 }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isHovering)
     }
 }

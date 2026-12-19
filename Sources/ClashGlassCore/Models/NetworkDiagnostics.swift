@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 public enum NetworkDiagnosticSeverity: String, Equatable, Sendable {
     case healthy
@@ -114,47 +115,151 @@ public struct NetworkPortCheck: Equatable, Identifiable, Sendable {
     }
 
     public var ownerDescription: String {
+        ownerDescription(language: .english)
+    }
+
+    public func ownerDescription(language: AppLanguage) -> String {
         guard let ownerName else {
-            if let ownerPID { return "Process pid \(ownerPID)" }
-            return isListening ? "Listener owner unavailable" : "No listener"
+            if let ownerPID {
+                return String(
+                    format: language.text(.diagnosticPortOwnerProcessFormat),
+                    locale: language.locale,
+                    ownerPID
+                )
+            }
+            return language.text(isListening ? .diagnosticPortOwnerUnavailable : .diagnosticPortNoListener)
         }
         if let ownerPID {
-            return "\(ownerName) pid \(ownerPID)"
+            return String(
+                format: language.text(.diagnosticPortOwnerNamedFormat),
+                locale: language.locale,
+                ownerName,
+                ownerPID
+            )
         }
         return ownerName
+    }
+
+    public static func localizedLabel(_ rawLabel: String, language: AppLanguage) -> String {
+        switch rawLabel {
+        case "HTTP Proxy": language.text(.diagnosticPortHTTPProxy)
+        case "Socks Proxy": language.text(.diagnosticPortSocksProxy)
+        case "Controller": language.text(.diagnosticPortController)
+        default: rawLabel
+        }
     }
 }
 
 public enum NetworkPortProbe {
     public static func check(targets: [NetworkPortTarget]) async -> [NetworkPortCheck] {
-        await Task.detached(priority: .utility) {
-            targets.map { target in
-                let process = Process()
-                let output = Pipe()
-                process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-                process.arguments = [
-                    "-nP",
-                    "-iTCP:\(target.port)",
-                    "-sTCP:LISTEN",
-                ]
-                process.standardOutput = output
-                process.standardError = Pipe()
+        await check(targets: targets, lsofRunner: runLsof(ports:), loopbackProbe: isLoopbackPortListening)
+    }
 
-                do {
-                    try process.run()
-                } catch {
-                    return NetworkPortCheck(label: target.label, port: target.port, isListening: false)
-                }
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                guard process.terminationStatus == 0,
-                      let text = String(data: data, encoding: .utf8) else {
-                    return NetworkPortCheck(label: target.label, port: target.port, isListening: false)
-                }
-                return parse(output: text, targets: [target]).first
-                    ?? NetworkPortCheck(label: target.label, port: target.port, isListening: false)
+    static func check(
+        targets: [NetworkPortTarget],
+        lsofRunner: @escaping @Sendable ([Int]) async -> String?,
+        loopbackProbe: @escaping @Sendable (Int) -> Bool = isLoopbackPortListening
+    ) async -> [NetworkPortCheck] {
+        guard !targets.isEmpty else { return [] }
+        let uniquePorts = Array(Set(targets.map(\.port))).sorted()
+        let parsed: [NetworkPortCheck]
+        if let text = await lsofRunner(uniquePorts) {
+            parsed = parse(output: text, targets: targets)
+        } else {
+            parsed = targets.map { NetworkPortCheck(label: $0.label, port: $0.port, isListening: false) }
+        }
+
+        // Non-root lsof cannot inspect root-owned sockets (such as the privileged
+        // NexoraTUNHelper Mihomo process). Probe loopback TCP so active privileged
+        // listeners are not falsely reported as missing.
+        let missingPorts = Set(parsed.filter { !$0.isListening }.map(\.port))
+        guard !missingPorts.isEmpty else { return parsed }
+        let probedListening: Set<Int> = await Task.detached(priority: .utility) {
+            var listening = Set<Int>()
+            for port in missingPorts where loopbackProbe(port) {
+                listening.insert(port)
             }
+            return listening
         }.value
+        guard !probedListening.isEmpty else { return parsed }
+        return parsed.map { check in
+            guard !check.isListening, probedListening.contains(check.port) else { return check }
+            return NetworkPortCheck(
+                label: check.label,
+                port: check.port,
+                isListening: true,
+                ownerName: nil,
+                ownerPID: nil
+            )
+        }
+    }
+
+    private static func runLsof(ports: [Int]) async -> String? {
+        let portList = ports.map(String.init).joined(separator: ",")
+        guard let output = try? await BoundedProcess.run(
+            executable: URL(fileURLWithPath: "/usr/sbin/lsof"),
+            arguments: ["-nP", "-iTCP:\(portList)", "-sTCP:LISTEN"],
+            timeout: .seconds(3),
+            limit: 262_144,
+            includeErrors: false
+        ), output.status == 0 else {
+            return nil
+        }
+        return String(decoding: output.data, as: UTF8.self)
+    }
+
+    static func isLoopbackPortListening(_ port: Int) -> Bool {
+        guard (1...65_535).contains(port) else { return false }
+        return probeIPv4Loopback(UInt16(port)) || probeIPv6Loopback(UInt16(port))
+    }
+
+    private static func probeIPv4Loopback(_ port: UInt16) -> Bool {
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
+        return withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockAddr in
+                probeConnect(family: AF_INET, address: sockAddr, length: socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+    }
+
+    private static func probeIPv6Loopback(_ port: UInt16) -> Bool {
+        var address = sockaddr_in6()
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_family = sa_family_t(AF_INET6)
+        address.sin6_port = port.bigEndian
+        address.sin6_addr = in6addr_loopback
+        return withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockAddr in
+                probeConnect(family: AF_INET6, address: sockAddr, length: socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+    }
+
+    private static func probeConnect(family: Int32, address: UnsafePointer<sockaddr>, length: socklen_t) -> Bool {
+        let fd = Darwin.socket(family, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        let result = Darwin.connect(fd, address, length)
+        if result == 0 {
+            return true
+        }
+        guard errno == EINPROGRESS else { return false }
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        guard Darwin.poll(&pfd, 1, 200) > 0 else { return false }
+        var socketError: Int32 = 0
+        var errorLength = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &errorLength) == 0 else { return false }
+        return socketError == 0
     }
 
     public static func parse(
@@ -180,6 +285,28 @@ public enum NetworkPortProbe {
                 isListening: true,
                 ownerName: ownerName,
                 ownerPID: ownerPID
+            )
+        }
+    }
+
+    public static func applyingHelperVerification(
+        to checks: [NetworkPortCheck],
+        verifiedPorts: Set<Int>,
+        coreProcessID: Int?
+    ) -> [NetworkPortCheck] {
+        guard let coreProcessID, coreProcessID > 0, !verifiedPorts.isEmpty else {
+            return checks
+        }
+        return checks.map { check in
+            guard check.ownerPID == nil, verifiedPorts.contains(check.port) else {
+                return check
+            }
+            return NetworkPortCheck(
+                label: check.label,
+                port: check.port,
+                isListening: true,
+                ownerName: "mihomo",
+                ownerPID: coreProcessID
             )
         }
     }
@@ -216,18 +343,123 @@ public struct NetworkDNSCheck: Equatable, Identifiable, Sendable {
     }
 
     public var detail: String {
+        detail(language: .english)
+    }
+
+    public func detail(language: AppLanguage) -> String {
         if isResolved {
             return addresses.prefix(3).joined(separator: ", ")
         }
-        return errorMessage ?? "Resolution failed"
+        return errorMessage ?? language.text(.diagnosticDNSResolutionFailed)
     }
 }
 
 public enum NetworkDNSProbe {
+    public static let defaultTimeout: Duration = .seconds(5)
+
     public static func resolve(targets: [NetworkDNSTarget]) async -> [NetworkDNSCheck] {
-        await Task.detached(priority: .utility) {
-            targets.map(resolve)
-        }.value
+        await resolve(targets: targets, timeout: defaultTimeout, resolver: resolve(target:))
+    }
+
+    static func resolve(
+        targets: [NetworkDNSTarget],
+        timeout: Duration = defaultTimeout,
+        resolver: @escaping @Sendable (NetworkDNSTarget) -> NetworkDNSCheck = resolve(target:)
+    ) async -> [NetworkDNSCheck] {
+        guard !targets.isEmpty else { return [] }
+        return await withTaskGroup(of: (Int, NetworkDNSCheck).self) { group in
+            for (index, target) in targets.enumerated() {
+                group.addTask {
+                    let check = await resolveSingle(target: target, timeout: timeout, resolver: resolver)
+                    return (index, check)
+                }
+            }
+            var ordered = Array<NetworkDNSCheck?>(repeating: nil, count: targets.count)
+            for await (index, check) in group {
+                ordered[index] = check
+            }
+            return ordered.enumerated().map { index, check in
+                check ?? NetworkDNSCheck(host: targets[index].host, addresses: [], errorMessage: "Cancelled")
+            }
+        }
+    }
+
+    private final class ResolutionGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<NetworkDNSCheck, Never>?
+        private var timer: DispatchWorkItem?
+        private var pendingResult: NetworkDNSCheck?
+        private var completed = false
+
+        func attach(
+            _ continuation: CheckedContinuation<NetworkDNSCheck, Never>,
+            timer: DispatchWorkItem
+        ) -> Bool {
+            let immediate: NetworkDNSCheck? = lock.withLock {
+                if let pending = pendingResult {
+                    completed = true
+                    return pending
+                }
+                self.continuation = continuation
+                self.timer = timer
+                return nil
+            }
+            if let immediate {
+                timer.cancel()
+                continuation.resume(returning: immediate)
+                return false
+            }
+            return true
+        }
+
+        func complete(with check: NetworkDNSCheck) {
+            let action: (CheckedContinuation<NetworkDNSCheck, Never>?, DispatchWorkItem?) = lock.withLock {
+                guard !completed else { return (nil, nil) }
+                if let continuation {
+                    completed = true
+                    self.continuation = nil
+                    let timer = self.timer
+                    self.timer = nil
+                    return (continuation, timer)
+                }
+                if pendingResult == nil {
+                    pendingResult = check
+                }
+                return (nil, nil)
+            }
+            action.1?.cancel()
+            action.0?.resume(returning: check)
+        }
+    }
+
+    private static func resolveSingle(
+        target: NetworkDNSTarget,
+        timeout: Duration,
+        resolver: @escaping @Sendable (NetworkDNSTarget) -> NetworkDNSCheck
+    ) async -> NetworkDNSCheck {
+        if Task.isCancelled {
+            return NetworkDNSCheck(host: target.host, addresses: [], errorMessage: "Cancelled")
+        }
+        let gate = ResolutionGate()
+        let timeoutSeconds = Double(timeout.components.seconds)
+            + Double(timeout.components.attoseconds) / 1e18
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let timeoutItem = DispatchWorkItem {
+                    gate.complete(with: NetworkDNSCheck(host: target.host, addresses: [], errorMessage: "Timed out"))
+                }
+                guard gate.attach(continuation, timer: timeoutItem) else { return }
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + max(0.05, timeoutSeconds),
+                    execute: timeoutItem
+                )
+                DispatchQueue.global(qos: .utility).async {
+                    gate.complete(with: resolver(target))
+                }
+            }
+        } onCancel: {
+            gate.complete(with: NetworkDNSCheck(host: target.host, addresses: [], errorMessage: "Cancelled"))
+        }
     }
 
     private static func resolve(target: NetworkDNSTarget) -> NetworkDNSCheck {
@@ -342,24 +574,46 @@ public struct NetworkEndpointCheck: Equatable, Identifiable, Sendable {
 
 public enum NetworkEndpointProbe {
     public static func check(targets: [NetworkEndpointTarget]) async -> [NetworkEndpointCheck] {
+        await check(targets: targets, sessionFactory: makeProbeSession)
+    }
+
+    static func makeProbeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 4
         configuration.timeoutIntervalForResource = 5
-        let session = URLSession(configuration: configuration)
-        return await withTaskGroup(of: NetworkEndpointCheck.self) { group in
-            for target in targets {
-                group.addTask {
-                    await check(target: target, session: session)
+        return URLSession(configuration: configuration)
+    }
+
+    static func check(
+        targets: [NetworkEndpointTarget],
+        sessionFactory: @Sendable () -> URLSession
+    ) async -> [NetworkEndpointCheck] {
+        guard !targets.isEmpty else { return [] }
+        let session = sessionFactory()
+        defer { session.finishTasksAndInvalidate() }
+        return await withTaskCancellationHandler {
+            await withTaskGroup(of: NetworkEndpointCheck.self) { group in
+                for target in targets {
+                    group.addTask {
+                        await check(target: target, session: session)
+                    }
+                }
+
+                var checks: [NetworkEndpointCheck] = []
+                for await check in group {
+                    checks.append(check)
+                }
+                return targets.compactMap { target in
+                    checks.first { $0.url == target.url }
                 }
             }
-
-            var checks: [NetworkEndpointCheck] = []
-            for await check in group {
-                checks.append(check)
-            }
-            return targets.compactMap { target in
-                checks.first { $0.url == target.url }
-            }
+        } onCancel: {
+            session.invalidateAndCancel()
         }
     }
 
@@ -403,6 +657,21 @@ public struct NetworkDiagnosticFinding: Equatable, Identifiable, Sendable {
     public let detail: String
     public let severity: NetworkDiagnosticSeverity
     public let symbol: String
+    public let portCheckID: String?
+
+    public init(
+        title: String,
+        detail: String,
+        severity: NetworkDiagnosticSeverity,
+        symbol: String,
+        portCheckID: String? = nil
+    ) {
+        self.title = title
+        self.detail = detail
+        self.severity = severity
+        self.symbol = symbol
+        self.portCheckID = portCheckID
+    }
 }
 
 public struct NetworkDiagnosticEvidenceSection: Equatable, Sendable {
@@ -560,13 +829,20 @@ public struct NetworkDiagnosticBrief: Equatable, Sendable {
 }
 
 public enum NetworkDiagnosticEngine {
-    public static func report(snapshot: NetworkDiagnosticSnapshot) -> NetworkDiagnosticReport {
+    public static func report(
+        snapshot: NetworkDiagnosticSnapshot,
+        language: AppLanguage = .english
+    ) -> NetworkDiagnosticReport {
         var findings: [NetworkDiagnosticFinding] = []
+        let locale = language.locale
+        func formatted(_ key: AppString, _ args: any CVarArg...) -> String {
+            String(format: language.text(key), locale: locale, arguments: args)
+        }
 
         if snapshot.externalIP == "Unavailable" || snapshot.egressKind == .unavailable {
             findings.append(NetworkDiagnosticFinding(
-                title: "Exit lookup failed",
-                detail: "Nexora could not fetch a fresh public IPv4 address, so stale country data was cleared.",
+                title: language.text(.diagnosticExitLookupFailedTitle),
+                detail: language.text(.diagnosticExitLookupFailedDetail),
                 severity: .warning,
                 symbol: "exclamationmark.triangle.fill"
             ))
@@ -575,7 +851,7 @@ public enum NetworkDiagnosticEngine {
                 ? snapshot.countryCode
                 : "\(snapshot.countryName) (\(snapshot.countryCode))"
             findings.append(NetworkDiagnosticFinding(
-                title: "Visible exit",
+                title: language.text(.diagnosticVisibleExitTitle),
                 detail: "\(snapshot.externalIP) \(country)",
                 severity: .healthy,
                 symbol: "globe"
@@ -583,33 +859,42 @@ public enum NetworkDiagnosticEngine {
         }
 
         if snapshot.activeSystemTunnel {
+            let consistentWithActiveTUN = snapshot.isStarted
+                && snapshot.isTunEnabled
+                && snapshot.egressKind == .proxy
+            let utunDetail: String = if consistentWithActiveTUN {
+                language.text(.diagnosticBroadUtunRouteConsistentDetail)
+            } else if snapshot.isTunEnabled {
+                language.text(.diagnosticBroadUtunRouteConfiguredDetail)
+            } else {
+                language.text(.diagnosticBroadUtunRouteUnverifiedDetail)
+            }
             findings.append(NetworkDiagnosticFinding(
-                title: "Broad utun route detected",
-                detail: snapshot.isTunEnabled
-                    ? "A broad utun route is present while Nexora TUN is configured. This check does not identify which app owns the route."
-                    : "macOS has a broad utun route. Its owning app is unverified, and direct detection can still show the tunnel country.",
-                severity: .warning,
+                title: language.text(.diagnosticBroadUtunRouteTitle),
+                detail: utunDetail,
+                severity: consistentWithActiveTUN ? .healthy : .warning,
                 symbol: "point.3.connected.trianglepath.dotted"
             ))
         }
 
         if snapshot.isStarted {
-            let fallback = snapshot.egressKind.diagnosticFallbackLabel
+            let modeTitle = language.text(snapshot.selectedMode.titleKey)
+            let fallback = snapshot.egressKind.diagnosticFallbackLabel(language: language)
             let runtimeDetail = snapshot.egressKind == .proxy
-                ? "Mihomo is active in \(snapshot.selectedMode.title) mode and the card is showing the proxy egress."
-                : "Mihomo is active in \(snapshot.selectedMode.title) mode, but the visible exit fell back to \(fallback)."
+                ? formatted(.diagnosticRuntimeActiveProxyDetailFormat, modeTitle)
+                : formatted(.diagnosticRuntimeActiveFallbackDetailFormat, modeTitle, fallback)
             findings.append(NetworkDiagnosticFinding(
-                title: "Nexora runtime",
+                title: language.text(.diagnosticRuntimeTitle),
                 detail: runtimeDetail,
                 severity: snapshot.egressKind == .proxy ? .healthy : .warning,
                 symbol: "bolt.horizontal.circle.fill"
             ))
         } else {
             findings.append(NetworkDiagnosticFinding(
-                title: "Nexora runtime",
+                title: language.text(.diagnosticRuntimeTitle),
                 detail: snapshot.coreProcessID == nil
-                    ? "Mihomo is not started as the active VPN runtime."
-                    : "Mihomo is running in controller-only mode. The system VPN is off.",
+                    ? language.text(.diagnosticRuntimeStoppedDetail)
+                    : language.text(.diagnosticRuntimeControllerOnlyDetail),
                 severity: snapshot.activeSystemTunnel ? .warning : .healthy,
                 symbol: "power.circle"
             ))
@@ -617,42 +902,48 @@ public enum NetworkDiagnosticEngine {
 
         if snapshot.isSystemProxyEnabled || snapshot.isTunEnabled {
             let routes = [
-                snapshot.isSystemProxyEnabled ? "system proxy :\(snapshot.httpPort)" : nil,
-                snapshot.isTunEnabled ? "TUN" : nil,
+                snapshot.isSystemProxyEnabled ? formatted(.diagnosticRouteSwitchSystemProxyFormat, snapshot.httpPort) : nil,
+                snapshot.isTunEnabled ? language.text(.diagnosticRouteSwitchTun) : nil,
             ].compactMap { $0 }.joined(separator: " + ")
             findings.append(NetworkDiagnosticFinding(
-                title: "Nexora route switches",
-                detail: routes.isEmpty ? "No Nexora route switch is active." : routes,
+                title: language.text(.diagnosticRouteSwitchesTitle),
+                detail: routes.isEmpty ? language.text(.diagnosticRouteSwitchNone) : routes,
                 severity: .healthy,
                 symbol: "switch.2"
             ))
         }
 
         for check in snapshot.portChecks {
+            let localizedLabel = NetworkPortCheck.localizedLabel(check.label, language: language)
             if check.isListening {
                 let portSeverity: NetworkDiagnosticSeverity
                 let portDetail: String
                 if let corePID = snapshot.coreProcessID, let ownerPID = check.ownerPID {
                     portSeverity = corePID == ownerPID ? .healthy : snapshot.isStarted ? .critical : .warning
-                    portDetail = check.ownerDescription
+                    portDetail = check.ownerDescription(language: language)
                 } else {
                     // A missing owner PID (or a privileged core's hidden PID)
                     // cannot establish that another process took the port.
                     portSeverity = .warning
-                    portDetail = "\(check.ownerDescription). Ownership by the Nexora core could not be verified."
+                    portDetail = formatted(
+                        .diagnosticPortUnverifiedDetailFormat,
+                        check.ownerDescription(language: language)
+                    )
                 }
                 findings.append(NetworkDiagnosticFinding(
-                    title: "\(check.label) :\(check.port)",
+                    title: "\(localizedLabel) :\(check.port)",
                     detail: portDetail,
                     severity: portSeverity,
-                    symbol: "dot.radiowaves.left.and.right"
+                    symbol: "dot.radiowaves.left.and.right",
+                    portCheckID: check.id
                 ))
             } else if snapshot.isStarted || snapshot.coreProcessID != nil {
                 findings.append(NetworkDiagnosticFinding(
-                    title: "\(check.label) :\(check.port)",
-                    detail: "No process is listening even though the runtime is active.",
+                    title: "\(localizedLabel) :\(check.port)",
+                    detail: language.text(.diagnosticPortNotListeningDetail),
                     severity: .critical,
-                    symbol: "xmark.octagon.fill"
+                    symbol: "xmark.octagon.fill",
+                    portCheckID: check.id
                 ))
             }
         }
@@ -661,15 +952,22 @@ public enum NetworkDiagnosticEngine {
             let failed = snapshot.dnsChecks.filter { !$0.isResolved }
             if failed.isEmpty {
                 findings.append(NetworkDiagnosticFinding(
-                    title: "DNS resolution",
-                    detail: "Resolved \(snapshot.dnsChecks.count) hosts: \(snapshot.dnsChecks.map(\.host).joined(separator: ", "))",
+                    title: language.text(.diagnosticDNSResolutionTitle),
+                    detail: formatted(
+                        .diagnosticDNSResolvedDetailFormat,
+                        snapshot.dnsChecks.count,
+                        snapshot.dnsChecks.map(\.host).joined(separator: ", ")
+                    ),
                     severity: .healthy,
                     symbol: "network"
                 ))
             } else {
                 findings.append(NetworkDiagnosticFinding(
-                    title: "DNS resolution",
-                    detail: "Failed: \(failed.map { "\($0.host) (\($0.detail))" }.joined(separator: ", "))",
+                    title: language.text(.diagnosticDNSResolutionTitle),
+                    detail: formatted(
+                        .diagnosticDNSFailedDetailFormat,
+                        failed.map { "\($0.host) (\($0.detail(language: language)))" }.joined(separator: ", ")
+                    ),
                     severity: .critical,
                     symbol: "network.slash"
                 ))
@@ -685,23 +983,26 @@ public enum NetworkDiagnosticEngine {
                 let onlyServiceErrors = failed.allSatisfy { $0.statusCode != nil }
                 let detail = failed.map { "\($0.name) (\($0.statusDescription))" }.joined(separator: ", ")
                 findings.append(NetworkDiagnosticFinding(
-                    title: "External probes",
+                    title: language.text(.diagnosticExternalProbesTitle),
                     detail: onlyServiceErrors
-                        ? "Services returned errors: \(detail). This alone does not show that all internet access is down."
-                        : "Failed: \(detail)",
+                        ? formatted(.diagnosticProbesServiceErrorsDetailFormat, detail)
+                        : formatted(.diagnosticProbesFailedDetailFormat, detail),
                     severity: onlyServiceErrors ? .warning : .critical,
                     symbol: onlyServiceErrors ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right.slash"
                 ))
             } else if !slow.isEmpty {
                 findings.append(NetworkDiagnosticFinding(
-                    title: "External probes",
-                    detail: "Slow endpoints: \(slow.map { "\($0.name) \($0.latencyDescription)" }.joined(separator: ", "))",
+                    title: language.text(.diagnosticExternalProbesTitle),
+                    detail: formatted(
+                        .diagnosticProbesSlowDetailFormat,
+                        slow.map { "\($0.name) \($0.latencyDescription)" }.joined(separator: ", ")
+                    ),
                     severity: .warning,
                     symbol: "speedometer"
                 ))
             } else {
                 findings.append(NetworkDiagnosticFinding(
-                    title: "External probes",
+                    title: language.text(.diagnosticExternalProbesTitle),
                     detail: snapshot.endpointChecks.map { "\($0.name) \($0.latencyDescription)" }.joined(separator: ", "),
                     severity: .healthy,
                     symbol: "checkmark.seal.fill"
@@ -717,41 +1018,40 @@ public enum NetworkDiagnosticEngine {
         let summary: String
         let action: String
         if severity == .critical {
-            summary = "Network diagnosis found a blocking issue."
-            action = "Fix the failed DNS, probe, or port check, then run again."
+            summary = language.text(.diagnosticSummaryCritical)
+            action = language.text(.diagnosticActionCritical)
         } else if snapshot.activeSystemTunnel, snapshot.egressKind == .systemTunnel {
-            summary = snapshot.isTunEnabled
-                ? "System tunnel route detected while Nexora TUN is configured."
-                : "System tunnel route detected; its owning app is unverified."
-            action = snapshot.isTunEnabled
-                ? "Confirm that the detected route belongs to Nexora before changing any VPN/TUN setting, then run again."
-                : "Check which app owns the tunnel and whether this route is intended, then run again."
+            summary = language.text(snapshot.isTunEnabled ? .diagnosticSummaryTunnelConfigured : .diagnosticSummaryTunnelUnverified)
+            action = language.text(snapshot.isTunEnabled ? .diagnosticActionTunnelConfigured : .diagnosticActionTunnelUnverified)
         } else if snapshot.endpointChecks.contains(where: { !$0.isReachable && $0.statusCode != nil }) {
-            summary = "An external diagnostic service returned an HTTP error."
-            action = "Retry the affected service later and compare another endpoint before changing the VPN."
+            summary = language.text(.diagnosticSummaryServiceHTTPError)
+            action = language.text(.diagnosticActionServiceHTTPError)
         } else if snapshot.isStarted, snapshot.egressKind == .proxy {
-            summary = "Nexora proxy egress is active."
-            action = "Switch node or mode if this exit is unexpected."
+            summary = language.text(.diagnosticSummaryProxyActive)
+            action = language.text(.diagnosticActionProxyActive)
         } else if snapshot.isStarted, snapshot.egressKind == .direct {
-            summary = "Nexora is running, but direct egress is visible."
-            action = "Check Port Radar, then refresh."
+            summary = language.text(.diagnosticSummaryDirectVisible)
+            action = language.text(.diagnosticActionDirectVisible)
         } else if snapshot.isStarted {
-            summary = "Nexora is running, but \(snapshot.egressKind.diagnosticFallbackLabel) is visible."
-            action = "Check the route and probes, then refresh."
+            summary = formatted(
+                .diagnosticSummaryFallbackVisibleFormat,
+                snapshot.egressKind.diagnosticFallbackLabel(language: language)
+            )
+            action = language.text(.diagnosticActionFallbackVisible)
         } else if snapshot.portChecks.contains(where: {
             guard $0.isListening, let corePID = snapshot.coreProcessID, let ownerPID = $0.ownerPID else { return false }
             return ownerPID != corePID
         }) {
-            summary = "Another process is using a configured Nexora port."
-            action = "Check the owning process in Port Radar before starting Nexora."
+            summary = language.text(.diagnosticSummaryForeignPort)
+            action = language.text(.diagnosticActionForeignPort)
         } else if snapshot.portChecks.contains(where: {
             $0.isListening && (snapshot.coreProcessID == nil || $0.ownerPID == nil)
         }) {
-            summary = "A configured port is listening; ownership could not be verified."
-            action = "Inspect the listener in Port Radar before changing or restarting any runtime."
+            summary = language.text(.diagnosticSummaryUnverifiedPort)
+            action = language.text(.diagnosticActionUnverifiedPort)
         } else {
-            summary = "Direct egress is visible."
-            action = "No Nexora route conflict found."
+            summary = language.text(.diagnosticSummaryDirectHealthy)
+            action = language.text(.diagnosticActionDirectHealthy)
         }
 
         return NetworkDiagnosticReport(
@@ -824,13 +1124,13 @@ public enum NetworkDiagnosticEngine {
 }
 
 private extension NetworkEgressKind {
-    var diagnosticFallbackLabel: String {
+    func diagnosticFallbackLabel(language: AppLanguage) -> String {
         switch self {
-        case .detecting: "route detection"
-        case .direct: "direct egress"
-        case .proxy: "proxy egress"
-        case .systemTunnel: "the system tunnel"
-        case .unavailable: "an unavailable route"
+        case .detecting: language.text(.diagnosticFallbackDetecting)
+        case .direct: language.text(.diagnosticFallbackDirect)
+        case .proxy: language.text(.diagnosticFallbackProxy)
+        case .systemTunnel: language.text(.diagnosticFallbackSystemTunnel)
+        case .unavailable: language.text(.diagnosticFallbackUnavailable)
         }
     }
 }

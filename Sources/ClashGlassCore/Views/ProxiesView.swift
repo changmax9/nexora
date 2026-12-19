@@ -7,11 +7,42 @@ private enum ProxiesDisplayMode: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+enum ProxyNodeSortOrder: String, CaseIterable, Identifiable, Sendable {
+    case `default`
+    case latency
+
+    var id: Self { self }
+
+    func sorted(_ nodes: [ProxyNode]) -> [ProxyNode] {
+        guard self == .latency else { return nodes }
+        return nodes.enumerated()
+            .sorted { lhs, rhs in
+                let left = lhs.element
+                let right = rhs.element
+                if left.isGroup != right.isGroup {
+                    return !left.isGroup
+                }
+                switch (left.latency, right.latency) {
+                case let (l?, r?) where l != r:
+                    return l < r
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                default:
+                    return lhs.offset < rhs.offset
+                }
+            }
+            .map(\.element)
+    }
+}
+
 struct ProxiesView: View {
     @Bindable var store: AppStore
     @State private var query = ""
     @State private var displayMode: ProxiesDisplayMode = .tab
     @State private var nodeFilter: ProxyNodeFilter = .all
+    @State private var sortOrder: ProxyNodeSortOrder = .default
     @State private var expansionState = ProxyGroupExpansionState()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.clashGlassReduceMotion) private var reduceMotion
@@ -42,21 +73,28 @@ struct ProxiesView: View {
                                 .progressViewStyle(.linear)
                                 .frame(width: 72)
                             StatusChip(
-                                text: store.latencyTestProgress.text,
+                                text: store.latencyTestProgress.text(language: store.language),
                                 symbol: "waveform.path.ecg"
                             )
                         } else {
                             StatusChip(
-                                text: "\(Set(groups.flatMap(\.nodes).filter { !$0.isGroup }.map(\.name)).count) \(store.text(.nodes))",
+                                text: "\(uniqueNodeCount(in: groups)) \(store.text(.nodes))",
                                 symbol: "point.3.connected.trianglepath.dotted"
                             )
                         }
                     }
 
-                    PillSegment(
-                        values: ProxyNodeFilter.allCases,
-                        selection: $nodeFilter
-                    ) { $0.title(language: store.language) }
+                    HStack(spacing: 10) {
+                        PillSegment(
+                            values: ProxyNodeFilter.allCases,
+                            selection: $nodeFilter
+                        ) { $0.title(language: store.language) }
+                        Spacer(minLength: 8)
+                        PillSegment(
+                            values: ProxyNodeSortOrder.allCases,
+                            selection: $sortOrder
+                        ) { sortOrderTitle($0) }
+                    }
                 }
 
                 if groups.isEmpty {
@@ -83,9 +121,9 @@ struct ProxiesView: View {
         [
             FeatureAction(
                 id: "refresh",
-                title: store.isLatencyTesting ? store.latencyTestProgress.text : store.text(.refresh),
+                title: store.isLatencyTesting ? store.latencyTestProgress.text(language: store.language) : store.text(.refresh),
                 symbol: store.isLatencyTesting ? "hourglass" : "arrow.clockwise",
-                isDisabled: store.isLatencyTesting
+                isDisabled: store.isLatencyTesting || store.isRuntimeTransitioning
             ) {
                 Task { await store.refreshProxiesAndLatency() }
             },
@@ -104,13 +142,13 @@ struct ProxiesView: View {
         return modeFilteredGroups.compactMap { group in
             let groupMatchesQuery = trimmed.isEmpty
                 || group.name.localizedCaseInsensitiveContains(trimmed)
-            let nodes = group.nodes.filter {
+            let nodes = sortOrder.sorted(group.nodes.filter {
                 let matchesNodeFilter = nodeFilter.matches($0)
                 let matchesQuery = groupMatchesQuery
                     || $0.name.localizedCaseInsensitiveContains(trimmed)
                     || $0.region.localizedCaseInsensitiveContains(trimmed)
                 return matchesNodeFilter && matchesQuery
-            }
+            })
             guard !nodes.isEmpty else { return nil }
             return ProxyGroup(
                 name: group.name,
@@ -122,12 +160,22 @@ struct ProxiesView: View {
         }
     }
 
+    private func uniqueNodeCount(in groups: [ProxyGroup]) -> Int {
+        var seen = Set<String>()
+        for group in groups {
+            for node in group.nodes where !node.isGroup {
+                seen.insert(node.name)
+            }
+        }
+        return seen.count
+    }
+
     private func tabContent(_ groups: [ProxyGroup]) -> some View {
         let palette = GlassPalette(colorScheme: colorScheme)
-        return VStack(alignment: .leading, spacing: 14) {
+        return LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(groups) { group in
                 let isExpanded = expansionState.isExpanded(group.name)
-                GlassCard(radius: 16, padding: 0) {
+                GlassCard(radius: 16, padding: 0, interactive: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         Button {
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) {
@@ -159,7 +207,7 @@ struct ProxiesView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidRowStyle(radius: 16))
                         .help(
                             "\(isExpanded ? store.text(.collapse) : store.text(.expand)) \(group.name)"
                         )
@@ -175,7 +223,13 @@ struct ProxiesView: View {
                                     ProxyNodeCard(
                                         node: node,
                                         displayRegion: store.language.localizedProxyType(node.region),
-                                        isTesting: store.isLatencyTesting
+                                        isTesting: store.isLatencyTesting || store.testingLatencyNodeNames.contains(node.name),
+                                        testLatencyTitle: store.text(.testLatency),
+                                        onTestLatency: node.isGroup ? nil : {
+                                            Task {
+                                                await store.delayTestNode(groupName: group.name, nodeName: node.name)
+                                            }
+                                        }
                                     ) {
                                         Task {
                                             await store.selectProxyRemote(groupName: group.name, nodeName: node.name)
@@ -192,15 +246,21 @@ struct ProxiesView: View {
     }
 
     private func listContent(_ groups: [ProxyGroup]) -> some View {
-        GlassCard(radius: 16, padding: 0) {
-            VStack(spacing: 0) {
+        GlassCard(radius: 16, padding: 0, interactive: false) {
+            LazyVStack(spacing: 0) {
                 ForEach(groups) { group in
                     ForEach(group.nodes) { node in
                         ProxyNodeRow(
                             group: group.name,
                             node: node,
                             displayRegion: store.language.localizedProxyType(node.region),
-                            isTesting: store.isLatencyTesting
+                            isTesting: store.isLatencyTesting || store.testingLatencyNodeNames.contains(node.name),
+                            testLatencyTitle: store.text(.testLatency),
+                            onTestLatency: node.isGroup ? nil : {
+                                Task {
+                                    await store.delayTestNode(groupName: group.name, nodeName: node.name)
+                                }
+                            }
                         ) {
                             Task {
                                 await store.selectProxyRemote(groupName: group.name, nodeName: node.name)
@@ -219,6 +279,13 @@ struct ProxiesView: View {
         case .list: store.text(.list)
         }
     }
+
+    private func sortOrderTitle(_ order: ProxyNodeSortOrder) -> String {
+        switch order {
+        case .default: store.text(.sortDefault)
+        case .latency: store.text(.sortByLatency)
+        }
+    }
 }
 
 enum ProxiesGroupVisibilityPolicy {
@@ -233,14 +300,14 @@ private struct ProxyNodeCard: View {
     let node: ProxyNode
     let displayRegion: String
     let isTesting: Bool
+    let testLatencyTitle: String
+    let onTestLatency: (() -> Void)?
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @State private var isHovering = false
 
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
-        Button(action: action) {
+        let button = Button(action: action) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Image(systemName: node.isSelected ? "checkmark.circle.fill" : "circle")
@@ -262,31 +329,28 @@ private struct ProxyNodeCard: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
-            .background(
-                node.isSelected ? palette.selectionFill : palette.cardFill,
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(node.isSelected ? palette.selectionStroke : palette.cardStroke, lineWidth: 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .scaleEffect(isHovering && !reduceMotion ? 1.018 : 1)
-        .offset(y: isHovering && !reduceMotion ? -1.5 : 0)
-        .brightness(isHovering ? 0.02 : 0)
-        .shadow(color: .black.opacity(isHovering && !reduceMotion ? 0.10 : 0), radius: 9, y: 5)
-        .onHover { isHovering = $0 }
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.72),
-            value: isHovering
-        )
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78),
-            value: node.isSelected
-        )
+
+        Group {
+            if node.isSelected {
+                button.buttonStyle(LiquidGlassButtonStyle(
+                    radius: 12, tint: palette.rose.opacity(0.33),
+                    hoverScale: 1.012, pressedScale: 0.985
+                ))
+            } else {
+                button.buttonStyle(ProxyNodeLightweightCardStyle(radius: 12))
+            }
+        }
+        .accessibilityAddTraits(node.isSelected ? .isSelected : [])
+        .help(node.name)
+        .contextMenu {
+            if let onTestLatency {
+                Button(action: onTestLatency) {
+                    Label(testLatencyTitle, systemImage: "waveform.path.ecg")
+                }
+                .disabled(isTesting)
+            }
+        }
     }
 
     private var latencyText: String {
@@ -298,15 +362,68 @@ private struct ProxyNodeCard: View {
     }
 }
 
+/// Keeps dense unselected proxy cards free of per-item native glass compositing
+/// passes while preserving crisp rounded framing and subtle hover/press feedback.
+private struct ProxyNodeLightweightCardStyle: ButtonStyle {
+    let radius: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        ProxyNodeLightweightCardBody(
+            label: configuration.label,
+            radius: radius,
+            isPressed: configuration.isPressed
+        )
+    }
+}
+
+private struct ProxyNodeLightweightCardBody<Label: View>: View {
+    let label: Label
+    let radius: CGFloat
+    let isPressed: Bool
+    @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.clashGlassReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let palette = GlassPalette(colorScheme: colorScheme)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let fill: Color = if solid {
+            Color(nsColor: .controlBackgroundColor)
+        } else if isPressed {
+            palette.selectionFill.opacity(0.62)
+        } else if isHovering {
+            palette.selectionHover
+        } else {
+            palette.cardFill
+        }
+        let stroke = isHovering ? palette.selectionStroke.opacity(0.55) : palette.cardStroke.opacity(0.75)
+
+        label
+            .background {
+                shape.fill(fill)
+                    .overlay {
+                        shape.strokeBorder(stroke, lineWidth: 0.75)
+                    }
+                    .allowsHitTesting(false)
+            }
+            .contentShape(shape)
+            .opacity(isPressed ? 0.90 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovering)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: isPressed)
+            .onHover { isHovering = $0 }
+    }
+}
+
 private struct ProxyNodeRow: View {
     let group: String
     let node: ProxyNode
     let displayRegion: String
     let isTesting: Bool
+    let testLatencyTitle: String
+    let onTestLatency: (() -> Void)?
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @State private var isHovering = false
 
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
@@ -333,21 +450,18 @@ private struct ProxyNodeRow: View {
             .foregroundStyle(palette.primaryText)
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
-            .background(
-                node.isSelected
-                    ? palette.selectionFill
-                    : isHovering ? palette.selectionHover : Color.clear,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onHover { isHovering = $0 }
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.76),
-            value: isHovering
-        )
+        .buttonStyle(LiquidRowStyle(selected: node.isSelected))
+        .accessibilityAddTraits(node.isSelected ? .isSelected : [])
+        .help(node.name)
+        .contextMenu {
+            if let onTestLatency {
+                Button(action: onTestLatency) {
+                    Label(testLatencyTitle, systemImage: "waveform.path.ecg")
+                }
+                .disabled(isTesting)
+            }
+        }
     }
 
     private var latencyText: String {

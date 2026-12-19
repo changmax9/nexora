@@ -2,6 +2,7 @@ import Foundation
 
 public struct AnnouncementService: Sendable {
     public static let defaultFeedURLs: [URL] = [
+        URL(string: "https://nexora-telemetry.dous-club-changmax9.workers.dev/announcement.json")!,
         URL(string: "https://raw.githubusercontent.com/changmax9/nexora/announcements/current.json")!,
         URL(string: "https://api.github.com/repos/changmax9/nexora/contents/current.json?ref=announcements")!,
     ]
@@ -10,13 +11,20 @@ public struct AnnouncementService: Sendable {
     public let session: URLSession
     public let localOverridePath: String?
 
-    public static func defaultSession() -> URLSession {
+    private static let sharedDefaultSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
         configuration.timeoutIntervalForRequest = 8
         configuration.timeoutIntervalForResource = 12
         return URLSession(configuration: configuration)
+    }()
+
+    public static func defaultSession() -> URLSession {
+        sharedDefaultSession
     }
 
     public init(
@@ -47,24 +55,28 @@ public struct AnnouncementService: Sendable {
                     cachePolicy: .reloadIgnoringLocalCacheData,
                     timeoutInterval: 8
                 )
-                request.setValue("Nexora", forHTTPHeaderField: "User-Agent")
+                let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+                let userAgent = appVersion.map { "Nexora/\($0)" } ?? "Nexora"
+                request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
                 if url.host == "api.github.com" {
                     request.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
                 }
 
-                let (bytes, response) = try await session.bytes(for: request)
-                defer { bytes.task.cancel() }
-                guard let httpResponse = response as? HTTPURLResponse,
-                      httpResponse.statusCode == 200 else {
-                    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    throw AnnouncementFetchError.unexpectedStatus(statusCode)
-                }
-                var data = Data()
-                for try await byte in bytes {
-                    guard data.count < limit else { throw AnnouncementDecoder.DecodingError.payloadTooLarge }
-                    data.append(byte)
-                }
+                let (data, _) = try await BoundedHTTPDownload.data(
+                    for: request,
+                    using: session,
+                    maximumBytes: limit,
+                    validateResponse: { response in
+                        guard let httpResponse = response as? HTTPURLResponse,
+                              httpResponse.statusCode == 200 else {
+                            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+                            throw AnnouncementFetchError.unexpectedStatus(statusCode)
+                        }
+                    }
+                )
                 return try AnnouncementDecoder.decode(data)
+            } catch BoundedHTTPDownloadError.payloadTooLarge {
+                lastError = AnnouncementDecoder.DecodingError.payloadTooLarge
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

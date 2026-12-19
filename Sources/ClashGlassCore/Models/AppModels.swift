@@ -1,3 +1,4 @@
+import NexoraRuntime
 import Foundation
 import SwiftUI
 
@@ -41,18 +42,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum CoreRestartIntent: Equatable, Sendable {
-    case startController
-    case restartController
-    case restartActiveRuntime
-
-    static func resolve(isStarted: Bool, isCoreRunning: Bool) -> Self {
-        if isStarted {
-            return .restartActiveRuntime
-        }
-        return isCoreRunning ? .restartController : .startController
-    }
-}
+typealias CoreRestartIntent = NexoraRuntime.CoreRestartIntent
 
 enum CoreStatusPresentation {
     static func runtimeText(isStarted: Bool, isCoreRunning: Bool) -> String {
@@ -63,13 +53,9 @@ enum CoreStatusPresentation {
     }
 }
 
-public enum OutboundMode: String, CaseIterable, Identifiable, Sendable {
-    case rule
-    case global
-    case direct
+public typealias OutboundMode = NexoraRuntime.OutboundMode
 
-    public var id: Self { self }
-
+extension OutboundMode {
     public var title: String {
         AppLanguage.english.text(titleKey)
     }
@@ -281,48 +267,10 @@ enum ProfileHealthFilter: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum ProxyGroupKind: String, Codable, Sendable {
-    case selector
-    case urlTest
-    case fallback
-    case loadBalance
-    case unknown
-
-    init(mihomoType: String?) {
-        switch mihomoType?.lowercased() {
-        case "selector":
-            self = .selector
-        case "urltest", "url-test":
-            self = .urlTest
-        case "fallback":
-            self = .fallback
-        case "loadbalance", "load-balance":
-            self = .loadBalance
-        default:
-            self = .unknown
-        }
-    }
-
-    var isAutomatic: Bool {
-        switch self {
-        case .urlTest, .fallback, .loadBalance:
-            true
-        case .selector, .unknown:
-            false
-        }
-    }
-}
-
-struct ProxyNode: Identifiable, Equatable {
-    var id: String { name }
-    let name: String
-    let region: String
-    var latency: Int?
-    var latencyMeasuredAt: Date? = nil
-    var isSelected: Bool
-    var isGroup: Bool = false
-    var providerName: String? = nil
-}
+typealias ProxyGroup = NexoraRuntime.ProxyGroup
+typealias ProxyNode = NexoraRuntime.ProxyNode
+typealias ProxyGroupKind = NexoraRuntime.ProxyGroupKind
+typealias ProxySelectionResolver = NexoraRuntime.ProxySelectionResolver
 
 enum ProxyLatencyTier: Equatable, Sendable {
     case fast
@@ -381,15 +329,6 @@ enum ProxyNodeFilter: String, CaseIterable, Identifiable, Sendable {
     private func isConcrete(_ node: ProxyNode) -> Bool {
         !["DIRECT", "REJECT", "PASS", "COMPATIBLE"].contains(node.name.uppercased())
     }
-}
-
-struct ProxyGroup: Identifiable {
-    var id: String { name }
-    let name: String
-    let policy: String
-    var kind: ProxyGroupKind = .unknown
-    var testURL: String? = nil
-    var nodes: [ProxyNode]
 }
 
 struct ProxyGroupExpansionState: Equatable, Sendable {
@@ -461,17 +400,22 @@ struct ConnectionEntry: Identifiable, Equatable {
     let host: String
     let rule: String
     let chain: String
+    let chainHops: [String]
     let traffic: TrafficUsageTotals
     var application: ConnectionApplication
     let ownerQuery: ConnectionOwnerQuery?
 
-    init(remoteID: String? = nil, host: String, rule: String, chain: String,
+    init(remoteID: String? = nil, host: String, rule: String, chain: String, chainHops: [String]? = nil,
          traffic: TrafficUsageTotals, application: ConnectionApplication = .unknown, ownerQuery: ConnectionOwnerQuery? = nil) {
         self.remoteID = remoteID.flatMap { $0.isEmpty ? nil : $0 }
         id = self.remoteID ?? UUID().uuidString
         self.host = host
         self.rule = rule
         self.chain = chain
+        self.chainHops = chainHops ?? chain
+            .components(separatedBy: " / ")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         self.traffic = traffic
         self.application = application
         self.ownerQuery = ownerQuery

@@ -34,6 +34,19 @@ struct DashboardView: View {
             .padding(.bottom, 92)
     }
 
+    private var proxySubtitle: AppString {
+        if store.runtimeSnapshot.phase == .cleanupPending { return .proxyRestorePending }
+        if store.isSystemProxyEnabled { return .switchOn }
+        if store.runtimeSnapshot.phase == .connecting { return .updating }
+        return store.isStarted ? .switchOff : .proxyOnStart
+    }
+
+    private var tunSubtitle: AppString {
+        if store.runtimeSnapshot.tun { return .switchOn }
+        if store.isTunEnabled { return .tunOnStart }
+        return store.isStarted ? .switchOff : .tunManual
+    }
+
     private var responsiveLayout: some View {
         let contentWidth = DashboardPageMetrics(
             availableWidth: CGFloat(availableWidth)
@@ -54,9 +67,10 @@ struct DashboardView: View {
                 VStack(spacing: gap) {
                     ToggleStatusCard(
                         title: store.text(.systemProxy),
-                        optionsTitle: store.text(.options),
+                        subtitle: store.text(proxySubtitle),
                         symbol: "arrow.up.left.and.arrow.down.right",
-                        isOn: store.isSystemProxyEnabled
+                        isOn: store.isSystemProxyEnabled,
+                        enabled: store.canToggleSystemProxy
                     ) {
                         Task {
                             await store.toggleSystemProxy()
@@ -66,9 +80,10 @@ struct DashboardView: View {
 
                     ToggleStatusCard(
                         title: "TUN",
-                        optionsTitle: store.text(.options),
+                        subtitle: store.text(tunSubtitle),
                         symbol: "waveform.path.ecg",
-                        isOn: store.isTunEnabled
+                        isOn: store.isTunEnabled,
+                        enabled: !store.isRuntimeTransitioning
                     ) {
                         Task {
                             await store.setTunEnabled(!store.isTunEnabled)
@@ -227,9 +242,10 @@ private struct NetworkCurve: View {
 
 private struct ToggleStatusCard: View {
     let title: String
-    let optionsTitle: String
+    let subtitle: String
     let symbol: String
     let isOn: Bool
+    let enabled: Bool
     let action: () -> Void
 
     var body: some View {
@@ -246,19 +262,21 @@ private struct ToggleStatusCard: View {
                             .minimumScaleFactor(0.62)
                             .layoutPriority(1)
                     }
-                    Text(optionsTitle)
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                    Text(subtitle)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                        .help(subtitle)
                 }
                 .layoutPriority(1)
 
                 Spacer(minLength: 2)
 
-                LiquidToggle(isOn: isOn, action: action)
-                    .accessibilityLabel(title)
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
-                    .scaleEffect(0.86)
-                    .frame(width: 48, height: 30)
+                LiquidToggle(title: title, isOn: isOn, compact: true, action: action)
+                    .disabled(!enabled)
+                    .help(subtitle)
+                    .accessibilityHint(subtitle)
             }
         }
     }
@@ -266,6 +284,7 @@ private struct ToggleStatusCard: View {
 
 private struct OutboundModeCard: View {
     @Bindable var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GlassCard(
@@ -281,22 +300,19 @@ private struct OutboundModeCard: View {
                         height: CGFloat(OutboundModeLayoutMetrics.headerHeight),
                         alignment: .leading
                     )
-                VStack(
-                    alignment: .leading,
-                    spacing: CGFloat(OutboundModeLayoutMetrics.rowSpacing)
-                ) {
+                VStack(alignment: .leading, spacing: CGFloat(OutboundModeLayoutMetrics.rowSpacing)) {
                     ForEach(OutboundMode.allCases) { mode in
-                        ModeRow(
-                            title: store.text(mode.titleKey),
-                            mode: mode,
-                            selectedMode: store.selectedMode
-                        ) {
-                            Task {
-                                await store.setOutboundMode(mode)
-                            }
+                        ModeRow(title: store.text(mode.titleKey), selected: store.selectedMode == mode) {
+                            Task { await store.setOutboundMode(mode) }
                         }
                     }
                 }
+                .modifier(LiquidSelectionTrack {
+                    let tint = GlassPalette(colorScheme: colorScheme).rose
+                    Color.clear
+                        .modifier(LiquidControlSurface(radius: 10, tint: tint.opacity(0.36)))
+                        .overlay { Circle().fill(tint).frame(width: 9, height: 9) }
+                })
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -305,69 +321,51 @@ private struct OutboundModeCard: View {
 
 private struct ModeRow: View {
     let title: String
-    let mode: OutboundMode
-    let selectedMode: OutboundMode
+    let selected: Bool
     let action: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @State private var isHovering = false
+    @State private var hovering = false
 
     var body: some View {
+        Button(title, action: action)
+            .buttonStyle(ModeRowStyle(selected: selected, hovering: hovering))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct ModeRowStyle: ButtonStyle {
+    let selected: Bool
+    let hovering: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.clashGlassReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
         let palette = GlassPalette(colorScheme: colorScheme)
-        let isSelected = selectedMode == mode
-
-        Button(action: action) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(isSelected ? palette.selectionFill : Color.clear)
-                        .frame(width: 19, height: 19)
-                    Circle()
-                        .stroke(
-                            isSelected ? palette.selectionStroke : palette.secondaryText,
-                            lineWidth: 2.2
-                        )
-                        .frame(width: 19, height: 19)
-                    if isSelected {
-                        Circle()
-                            .fill(palette.brown)
-                            .frame(width: 8, height: 8)
-                    }
+        HStack(spacing: 10) {
+            Circle()
+                .strokeBorder(selected || hovering ? palette.selectionStroke : palette.secondaryText.opacity(0.68),
+                              lineWidth: 1.2)
+                .background {
+                    Circle().fill(palette.selectionHover)
+                        .opacity(!selected && (hovering || configuration.isPressed) ? 1 : 0)
                 }
-                .frame(width: 30, height: 30)
+                .frame(width: 20, height: 20)
+                .liquidSelectionAnchor(selected)
                 .scaleEffect(SelectionControlMotion.indicatorScale(
-                    isHovering: isHovering,
-                    isPressed: false,
-                    reduceMotion: reduceMotion
+                    isHovering: hovering, isPressed: configuration.isPressed, reduceMotion: reduceMotion
                 ))
-                .animation(
-                    reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.68),
-                    value: isHovering
-                )
-                .animation(
-                    reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78),
-                    value: isSelected
-                )
+                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.18), value: hovering)
+                .animation(reduceMotion ? nil : .spring(duration: 0.21, bounce: 0.16), value: configuration.isPressed)
+                .frame(width: 30, height: 30)
 
-                Text(title)
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                    .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
-                    .scaleEffect(SelectionControlMotion.labelScale)
-
-                Spacer(minLength: 0)
-            }
-            .frame(
-                maxWidth: .infinity,
-                minHeight: ModeRowInteractionPolicy.minimumHitHeight,
-                alignment: .leading
-            )
-            .contentShape(Rectangle())
+            configuration.label
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .foregroundStyle(palette.primaryText)
+                .lineLimit(1)
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovering = hovering
-        }
+        .frame(maxWidth: .infinity, minHeight: ModeRowInteractionPolicy.minimumHitHeight, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 

@@ -134,8 +134,6 @@ private struct IconRail: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.clashGlassReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var appearsActive
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityShowBorders) private var showBorders
     @State private var hoverState = RailHoverState()
 
     var body: some View {
@@ -170,7 +168,7 @@ private struct IconRail: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidChoiceStyle(selected: presentation.isSelected, hovering: presentation.isHovered))
                 .onHover { hovering in
                     hoverState.update(item: item, isHovering: hovering)
                 }
@@ -183,7 +181,10 @@ private struct IconRail: View {
         }
         .background(alignment: .top) {
             // Keep one surface alive so interrupted selections only retarget its position.
-            railSelection(palette: palette)
+            Color.clear.modifier(LiquidControlSurface(
+                radius: RailLayoutMetrics.selectionHeight / 2,
+                tint: palette.rose.opacity(appearsActive ? 0.33 : 0.18)
+            ))
                 .frame(
                     width: CGFloat(RailLayoutMetrics.selectionWidth),
                     height: CGFloat(RailLayoutMetrics.selectionHeight)
@@ -201,28 +202,6 @@ private struct IconRail: View {
                 .accessibilityHidden(true)
         }
         .padding(.top, CGFloat(RailLayoutMetrics.topInset))
-    }
-
-    @ViewBuilder
-    private func railSelection(palette: GlassPalette) -> some View {
-        Capsule(style: .continuous)
-            .fill(palette.railSelection.opacity(appearsActive ? 1 : 0.45))
-            .background {
-                if #available(macOS 26, *), !reduceTransparency {
-                    Capsule(style: .continuous)
-                        .fill(.clear)
-                        .glassEffect(.regular.tint(palette.rose.opacity(0.22)).interactive(!reduceMotion), in: .capsule)
-                }
-            }
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(palette.selectionStroke.opacity(showBorders ? 0.8 : 0.52), lineWidth: showBorders ? 1.5 : 0.8)
-            }
-            .shadow(
-                color: palette.shadow.opacity(0.075),
-                radius: RailSurfaceMetrics.selectionShadowRadius,
-                y: 3
-            )
     }
 }
 
@@ -255,27 +234,28 @@ private struct MainStage: View {
 
                 Spacer()
 
-                HStack(spacing: 10) {
-                    LiquidIconButton(
-                        title: store.isStarted ? store.text(.pause) : store.text(.start),
-                        symbol: store.isStarted ? "pause.fill" : "play.fill",
-                        tint: palette.rose.opacity(0.48),
-                        size: CGFloat(ToolbarControlMetrics.visibleSize)
-                    ) {
-                        Task {
-                            await store.toggleRuntime(configPath: store.configPath)
+                LiquidControlGroup {
+                    HStack(spacing: 10) {
+                        LiquidIconButton(
+                            title: store.isStarted ? store.text(.pause) : store.text(.start),
+                            symbol: store.isStarted ? "pause.fill" : "play.fill",
+                            tint: palette.rose.opacity(0.48),
+                            inProgress: store.runtimeSnapshot.phase == .connecting
+                        ) {
+                            Task {
+                                await store.toggleRuntime(configPath: store.configPath)
+                            }
                         }
-                    }
-                    .disabled(store.isRuntimeTransitioning)
+                        .disabled(store.isRuntimeTransitioning)
 
-                    CoreStatusToolbarButton(
-                        symbol: coreStatusSymbol,
-                        isRunning: store.isCoreRunning,
-                        accessibilityTitle: store.text(.coreStatus)
-                    ) {
-                        showsCoreRestartConfirmation = true
-                    }
-                    .disabled(store.isRuntimeTransitioning)
+                        CoreStatusToolbarButton(
+                            symbol: coreStatusSymbol,
+                            isRunning: store.isCoreRunning,
+                            accessibilityTitle: store.text(.coreStatus)
+                        ) {
+                            showsCoreRestartConfirmation = true
+                        }
+                        .disabled(store.isRuntimeTransitioning)
 
                         GlassActionPopoverButton(entries: [
                             .item(
@@ -321,8 +301,7 @@ private struct MainStage: View {
                                 store.selectedSection = .profiles
                             },
                         ], accessibilityTitle: store.text(.quickEdit), accent: store.accent.color(for: colorScheme))
-                    .help(store.text(.quickEdit))
-
+                    }
                 }
             }
             .frame(

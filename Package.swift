@@ -20,11 +20,12 @@ let package = Package(
         )
     ],
     targets: [
+        .target(name: "NexoraRuntime"),
         .target(name: "NexoraTUNSupport", dependencies: [.product(name: "Yams", package: "Yams")]),
         .executableTarget(name: "NexoraTUNHelper", dependencies: ["NexoraTUNSupport"]),
         .target(
             name: "ClashGlassCore",
-            dependencies: ["NexoraTUNSupport", .product(name: "Yams", package: "Yams")],
+            dependencies: ["NexoraRuntime", "NexoraTUNSupport", .product(name: "Yams", package: "Yams")],
             path: "Sources/ClashGlassCore"
         ),
         .executableTarget(

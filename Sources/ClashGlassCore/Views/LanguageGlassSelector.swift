@@ -74,8 +74,6 @@ private struct LanguageGlassRow: View {
     let language: AppLanguage
     let selected: Bool
     let action: () -> Void
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
@@ -90,16 +88,8 @@ private struct LanguageGlassRow: View {
             .foregroundStyle(selected ? Color.accentColor : .primary)
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .background {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(isHovering ? 0.07 : 0))
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .scaleEffect(isHovering && !reduceMotion ? 1.015 : 1)
-        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.82), value: isHovering)
+        .buttonStyle(LiquidRowStyle(selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

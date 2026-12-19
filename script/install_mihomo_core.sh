@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${MIHOMO_VERSION:-v1.19.34}"
+VERSION="${MIHOMO_VERSION:-v1.19.35}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -z "${MIHOMO_VERSION:-}" && -z "${MIHOMO_SHA256:-}" ]]; then
   exec "$ROOT_DIR/script/build_patched_mihomo.sh"
@@ -20,11 +20,11 @@ trap cleanup EXIT
 case "$(uname -m)" in
   arm64)
     ASSET="mihomo-darwin-arm64-${VERSION}.gz"
-    DEFAULT_SHA256="1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c"
+    DEFAULT_SHA256="82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7"
     ;;
   x86_64)
     ASSET="mihomo-darwin-amd64-compatible-${VERSION}.gz"
-    DEFAULT_SHA256="703bceaa494732fa456f47e6ac2f06bf0bc5593d4c927d5f61e10f1a31039c37"
+    DEFAULT_SHA256="59d6ff6d2e9d38ea5716e430edb400c3492eafb4e9e3eda6b3d933dd5f6f6147"
     ;;
   *)
     echo "Unsupported macOS architecture: $(uname -m)" >&2
@@ -32,9 +32,9 @@ case "$(uname -m)" in
     ;;
 esac
 
-# Digests are from the official v1.19.34 GitHub Release assets. Custom
+# Digests are from the official v1.19.35 GitHub Release assets. Custom
 # versions must supply their own digest rather than bypass verification.
-if [[ "$VERSION" == "v1.19.34" ]]; then
+if [[ "$VERSION" == "v1.19.35" ]]; then
   EXPECTED_SHA256="${MIHOMO_SHA256:-$DEFAULT_SHA256}"
 else
   EXPECTED_SHA256="${MIHOMO_SHA256:-}"

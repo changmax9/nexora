@@ -1012,13 +1012,12 @@ private final class RecordingURLProtocol: URLProtocol, @unchecked Sendable {
     let store = AppStore()
     store.httpPort = 7890
     store.socksPort = 7891
-    store.setSystemProxyEnabled(false)
 
     let disable = store.currentSystemProxyCommand(service: "Wi-Fi")
     #expect(disable.steps.first?.arguments == ["-setwebproxystate", "Wi-Fi", "off"])
 
-    store.setSystemProxyEnabled(true)
-    let enable = store.currentSystemProxyCommand(service: "Wi-Fi")
+    let enable = store.currentSystemProxyCommand(service: "Wi-Fi", enabled: true)
+    #expect(!store.isSystemProxyEnabled)
     #expect(enable.steps.map(\.arguments) == [
         ["-setwebproxy", "Wi-Fi", "127.0.0.1", "7890"],
         ["-setsecurewebproxy", "Wi-Fi", "127.0.0.1", "7890"],
@@ -1109,6 +1108,19 @@ private final class RecordingURLProtocol: URLProtocol, @unchecked Sendable {
             == .closeSpecific(["c-proxy-a", "c-other"])
     )
     #expect(ProxyConnectionClosePlan.plan(entries: [proxyA], targetGroups: ["节点选择"]) == .closeAll)
+
+    let slashedJSON = Data(#"""
+    {"connections":[
+      {"id":"c-direct","metadata":{"host":"bilibili.com","destinationPort":"443"},"upload":0,"download":0,"chains":["DIRECT"],"rule":"MATCH"},
+      {"id":"c-slash","metadata":{"host":"example.com","destinationPort":"443"},"upload":0,"download":0,"chains":["自动选择 / HK","HK-01"],"rule":"MATCH"}
+    ]}
+    """#.utf8)
+    let decoded = try! MihomoAPIDecoder.connections(from: slashedJSON)
+    #expect(
+        ProxyConnectionClosePlan.plan(entries: decoded, targetGroups: ["自动选择 / HK"])
+            == .closeSpecific(["c-slash"])
+    )
+    #expect(LatencyTestProgress(completed: 3, total: 10).text(language: .simplifiedChinese) == "检查中 3/10")
 }
 
 @MainActor

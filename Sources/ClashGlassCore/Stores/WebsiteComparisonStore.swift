@@ -24,6 +24,10 @@ public final class WebsiteComparisonStore {
 
     public init(service: WebsiteComparisonService = WebsiteComparisonService()) { self.service = service }
 
+    deinit {
+        request?.cancel()
+    }
+
     public func run(context: WebsiteComparisonContext, routeSource: WebsiteRouteSource? = nil) async {
         guard !isRunning else { return }
         guard let url = try? WebsiteURLInput.normalized(input) else {

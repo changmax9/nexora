@@ -107,19 +107,19 @@ private final class CoreLaunchRaceFixture {
         let executable = directory.appendingPathComponent("fake-mihomo")
         try """
         #!/bin/sh
-        fixture_root="$(dirname "$0")"
+        fixture_root="${0%/*}"
         if [ "$1" = "-t" ]; then
-          touch "$fixture_root/validation-started"
+          : > "$fixture_root/validation-started"
           attempts=0
           while [ ! -f "$fixture_root/validation-released" ]; do
             attempts=$((attempts + 1))
-            if [ "$attempts" -gt 500 ]; then exit 1; fi
+            if [ "$attempts" -gt 1500 ]; then exit 1; fi
             /bin/sleep 0.01
           done
           exit 0
         fi
         trap 'exit 0' TERM
-        touch "$fixture_root/runtime-started"
+        : > "$fixture_root/runtime-started"
         while :; do /bin/sleep 0.01; done
         """.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
@@ -128,11 +128,14 @@ private final class CoreLaunchRaceFixture {
 
     func waitForFile(_ name: String) async throws {
         let url = directory.appendingPathComponent(name)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        // Gate the race on the child reaching the requested phase. Spawning a
+        // fresh executable can take several seconds on a busy build machine.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !FileManager.default.fileExists(atPath: url.path), ContinuousClock.now < deadline {
+            if case .failed = core.status { break }
             try await Task.sleep(for: .milliseconds(2))
         }
-        try #require(FileManager.default.fileExists(atPath: url.path))
+        try #require(FileManager.default.fileExists(atPath: url.path), "Missing \(name), core status \(core.status)")
     }
 
     func cleanup() {

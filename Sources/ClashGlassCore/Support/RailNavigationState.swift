@@ -6,7 +6,7 @@ enum RailSurfaceMetrics {
     static let backgroundMatchesWindow = true
     static let railZIndex = 1.0
     static let stageZIndex = 0.0
-    static let selectionShadowRadius = 8.0
+    static let selectionShadowRadius = LiquidControlSurface.shadowRadius
     static let selectionTrailingClearance = 10.0
 }
 

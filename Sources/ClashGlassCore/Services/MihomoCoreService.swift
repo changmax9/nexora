@@ -1,28 +1,41 @@
+import NexoraRuntime
 import Darwin
 import Foundation
 
-public enum CoreRuntimeStatus: Equatable, Sendable {
-    case stopped
-    case starting
-    case running
-    case missingCoreBinary
-    case failed(String)
-
-    public var failureMessage: String? {
-        switch self {
-        case .missingCoreBinary:
-            "Mihomo core is missing."
-        case let .failed(message):
-            message
-        default:
-            nil
-        }
-    }
-}
+public typealias CoreRuntimeStatus = NexoraRuntime.CoreRuntimeStatus
 
 public enum ConfigValidationResult: Equatable, Sendable {
     case success
     case failure(String)
+}
+
+public enum MihomoRuntimeEnvironment {
+    /// Calibrated Go runtime bounds for bundled Mihomo (`-m` GeoData mode):
+    /// `GOGC=50` keeps idle/steady Go heap overhead compact without controller latency regression,
+    /// while `GOMEMLIMIT=128MiB` leaves headroom for GeoData, gVisor TUN buffers, and high-BDP links.
+    public static let goMemoryLimit = "128MiB"
+    public static let goGC = "50"
+    public static let privilegedPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+    public static func ordinaryEnvironment(
+        base: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        var environment = base
+        environment["GOMEMLIMIT"] = goMemoryLimit
+        environment["GOGC"] = goGC
+        return environment
+    }
+
+    /// Minimal hardened environment for the privileged TUN helper child process.
+    /// Never inherits arbitrary parent environment variables.
+    public static func privilegedEnvironment(homeDirectoryPath: String) -> [String: String] {
+        [
+            "PATH": privilegedPath,
+            "HOME": homeDirectoryPath,
+            "GOMEMLIMIT": goMemoryLimit,
+            "GOGC": goGC,
+        ]
+    }
 }
 
 @MainActor
@@ -55,9 +68,16 @@ public final class MihomoCoreService {
     public var supportsPrivilegedTUN: Bool { privilegedTUN != nil }
     public var isPrivilegedRunning: Bool { privilegedTUN?.isRunning == true }
     public func authorizeTUN() throws { try privilegedTUN?.authorize() }
+    public func setMainWindowVisible(_ visible: Bool) {
+        privilegedTUN?.setMainWindowVisible(visible)
+    }
     public func flushTUNDNSCache() async {
         guard let privilegedTUN, privilegedTUN.isRunning else { return }
         await privilegedTUN.flushDNSCache()
+    }
+    func verifiedListeningPorts(for ports: [Int]) async -> Set<Int> {
+        guard let privilegedTUN, privilegedTUN.isRunning else { return [] }
+        return await privilegedTUN.verifiedListeningPorts(for: ports)
     }
     func recentRoutingOutput() async -> String {
         if let privilegedTUN, privilegedTUN.isRunning { return await privilegedTUN.runtimeOutput() }
@@ -184,11 +204,16 @@ public final class MihomoCoreService {
             withIntermediateDirectories: true
         )
         let pidFileURL = runtimeDirectoryURL.appendingPathComponent("mihomo.pid")
-        terminateRecordedProcess(
+        await terminateRecordedProcess(
             at: pidFileURL,
             coreBinaryURL: coreBinaryURL,
             runtimeDirectoryURL: runtimeDirectoryURL
         )
+        guard generation == lifecycleGeneration else { return }
+        guard !Task.isCancelled else {
+            status = .stopped
+            return
+        }
         self.pidFileURL = pidFileURL
         let process = Process()
         let pipe = Pipe()
@@ -201,6 +226,7 @@ public final class MihomoCoreService {
             "-d", runtimeDirectoryURL.path,
             "-f", configPath,
         ]
+        process.environment = MihomoRuntimeEnvironment.ordinaryEnvironment()
         process.standardOutput = pipe
         process.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { handle in
@@ -320,31 +346,18 @@ public final class MihomoCoreService {
             return .failure("Mihomo core is missing.")
         }
 
-        return await Task.detached {
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = coreBinaryURL
-            process.arguments = ["-t", "-f", path]
-            if let runtimeDirectoryURL {
-                process.arguments = ["-t", "-d", runtimeDirectoryURL.path, "-f", path]
-            }
-            process.standardOutput = output
-            process.standardError = output
-            do {
-                try process.run()
-                // Drain while the child runs: a full pipe otherwise prevents it exiting.
-                var tail = CoreOutputTail()
-                while let chunk = try output.fileHandleForReading.read(upToCount: 16_384), !chunk.isEmpty {
-                    tail.append(chunk)
-                }
-                process.waitUntilExit()
-                return process.terminationStatus == 0 ? .success : .failure(
-                    Self.validationFailureMessage(from: tail.text, configPath: path)
-                )
-            } catch {
-                return .failure(error.localizedDescription)
-            }
-        }.value
+        let home = runtimeDirectoryURL.map { ["-d", $0.path] } ?? []
+        do {
+            let output = try await BoundedProcess.run(
+                executable: coreBinaryURL, arguments: ["-t"] + home + ["-f", path],
+                timeout: .seconds(20), limit: 65_536
+            )
+            return output.status == 0 ? .success : .failure(
+                Self.validationFailureMessage(from: String(decoding: output.data, as: UTF8.self), configPath: path)
+            )
+        } catch {
+            return .failure(error.localizedDescription)
+        }
     }
 
     nonisolated static func validationFailureMessage(from output: String, configPath: String) -> String {
@@ -426,7 +439,7 @@ public final class MihomoCoreService {
         at pidFileURL: URL,
         coreBinaryURL: URL,
         runtimeDirectoryURL: URL
-    ) {
+    ) async {
         defer {
             try? FileManager.default.removeItem(at: pidFileURL)
         }
@@ -441,20 +454,16 @@ public final class MihomoCoreService {
             return
         }
 
-        let inspector = Process()
-        let output = Pipe()
-        inspector.executableURL = URL(fileURLWithPath: "/bin/ps")
-        inspector.arguments = ["-p", "\(processID)", "-o", "command="]
-        inspector.standardOutput = output
-        inspector.standardError = output
-        guard (try? inspector.run()) != nil else {
+        guard let output = try? await BoundedProcess.run(
+            executable: URL(fileURLWithPath: "/bin/ps"),
+            arguments: ["-p", "\(processID)", "-o", "command="],
+            timeout: .seconds(3),
+            limit: 16_384,
+            includeErrors: false
+        ) else {
             return
         }
-        inspector.waitUntilExit()
-        let command = String(
-            data: output.fileHandleForReading.readDataToEndOfFile(),
-            encoding: .utf8
-        ) ?? ""
+        let command = String(decoding: output.data, as: UTF8.self)
         guard command.contains(coreBinaryURL.path),
               command.contains(runtimeDirectoryURL.path) else {
             return
@@ -524,6 +533,7 @@ final class CoreOutputSink: @unchecked Sendable {
         while offset < newData.endIndex, logHandle != nil {
             if fileBytes == maximumFileBytes {
                 rotateLog()
+                guard logHandle != nil else { break }
             }
             let end = min(newData.endIndex, offset + maximumFileBytes - fileBytes)
             do {

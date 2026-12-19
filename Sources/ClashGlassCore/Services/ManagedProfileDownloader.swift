@@ -42,7 +42,17 @@ public struct ManagedProfileDownloader: Sendable {
     private static let maximumExpandedNodes = 1_000_000
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    public static let defaultSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+
+    public init(session: URLSession = ManagedProfileDownloader.defaultSession) {
         self.session = session
     }
 
@@ -90,24 +100,22 @@ public struct ManagedProfileDownloader: Sendable {
 
     public func download(from sourceURL: URL) async throws -> ManagedProfileDownload {
         let request = try Self.subscriptionRequest(for: sourceURL)
-        let (bytes, rawResponse) = try await session.bytes(for: request)
-        defer { bytes.task.cancel() }
-        try Task.checkCancellation()
-        let response = try Self.checkedResponse(rawResponse)
-        if response.expectedContentLength > Int64(Self.maximumPayloadBytes) {
+        let data: Data
+        let rawResponse: URLResponse
+        do {
+            (data, rawResponse) = try await BoundedHTTPDownload.data(
+                for: request,
+                using: session,
+                maximumBytes: Self.maximumPayloadBytes,
+                validateResponse: { response in
+                    _ = try Self.checkedResponse(response)
+                }
+            )
+        } catch BoundedHTTPDownloadError.payloadTooLarge {
             throw ManagedProfileDownloadError.payloadTooLarge
         }
-        var data = Data()
-        if response.expectedContentLength > 0 {
-            data.reserveCapacity(min(Int(response.expectedContentLength), Self.maximumPayloadBytes))
-        }
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard data.count < Self.maximumPayloadBytes else {
-                throw ManagedProfileDownloadError.payloadTooLarge
-            }
-            data.append(byte)
-        }
+        try Task.checkCancellation()
+        let response = try Self.checkedResponse(rawResponse)
         guard !data.isEmpty else {
             throw ManagedProfileDownloadError.emptyResponse
         }
@@ -136,7 +144,7 @@ public struct ManagedProfileDownloader: Sendable {
         )
     }
 
-    private static func withinExpansionBudget(_ node: Node) -> Bool {
+    static func withinExpansionBudget(_ node: Node) -> Bool {
         var nodeBudget = maximumExpandedNodes
         var byteBudget = maximumPayloadBytes
         return consumeBudget(node, depth: 0, nodeBudget: &nodeBudget, byteBudget: &byteBudget)

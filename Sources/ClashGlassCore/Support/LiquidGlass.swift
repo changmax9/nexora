@@ -83,10 +83,6 @@ struct GlassPalette {
         accent
     }
 
-    var railSelection: Color {
-        rose.opacity(colorScheme == .dark ? 0.22 : 0.16)
-    }
-
     var selectionTrack: Color {
         rose.opacity(colorScheme == .dark ? 0.08 : 0.07)
     }
@@ -129,24 +125,6 @@ struct GlassPalette {
     }
 }
 
-struct LiquidGlassSurface<Content: View>: View {
-    let radius: CGFloat
-    let padding: CGFloat
-    @ViewBuilder let content: Content
-
-    init(radius: CGFloat = 22, padding: CGFloat = 18, @ViewBuilder content: () -> Content) {
-        self.radius = radius
-        self.padding = padding
-        self.content = content()
-    }
-
-    var body: some View {
-        content
-            .padding(padding)
-            .modifier(TileGlassSurface(radius: radius, interactive: true))
-    }
-}
-
 struct GlassCard<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.clashGlassReduceMotion) private var reduceMotion
@@ -154,68 +132,80 @@ struct GlassCard<Content: View>: View {
     let radius: CGFloat
     let padding: CGFloat
     let selectionTint: Color?
+    let interactive: Bool
     @ViewBuilder let content: Content
 
     init(
-        radius: CGFloat = 26, padding: CGFloat = 28, selectionTint: Color? = nil,
+        radius: CGFloat = 26,
+        padding: CGFloat = 28,
+        selectionTint: Color? = nil,
+        interactive: Bool = true,
         @ViewBuilder content: () -> Content
     ) {
         self.radius = radius
         self.padding = padding
         self.selectionTint = selectionTint
+        self.interactive = interactive
         self.content = content()
     }
 
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
-        content
+        let activeHover = interactive && isHovering
+        let card = content
             .padding(padding)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(TileGlassSurface(radius: radius, interactive: true))
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .overlay {
-            if let selectionTint {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                selectionTint.opacity(0.95),
-                                selectionTint.opacity(0.42),
-                                selectionTint.opacity(0.85),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 2
-                    )
-                    .shadow(color: selectionTint.opacity(0.28), radius: 5)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            } else {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(
-                        isHovering ? palette.selectionStroke.opacity(0.82) : palette.cardStroke,
-                        lineWidth: isHovering ? 1.25 : 0.9
-                    )
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            .modifier(TileGlassSurface(radius: radius, interactive: interactive))
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay {
+                if let selectionTint {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    selectionTint.opacity(0.95),
+                                    selectionTint.opacity(0.42),
+                                    selectionTint.opacity(0.85),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 2
+                        )
+                        .shadow(color: selectionTint.opacity(0.28), radius: 5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                } else {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            activeHover ? palette.selectionStroke.opacity(0.5) : palette.cardStroke.opacity(0.7),
+                            lineWidth: 0.8
+                        )
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+
+        if interactive {
+            card
+                .scaleEffect(GlassCardMotion.scale(isHovering: activeHover, reduceMotion: reduceMotion))
+                .offset(y: GlassCardMotion.verticalOffset(isHovering: activeHover, reduceMotion: reduceMotion))
+                .brightness(activeHover ? 0.018 : 0)
+                .shadow(
+                    color: palette.shadow.opacity(
+                        GlassCardMotion.shadowOpacity(isHovering: activeHover, reduceMotion: reduceMotion)
+                    ),
+                    radius: GlassCardVisualMetrics.shadowRadius,
+                    y: GlassCardVisualMetrics.shadowVerticalOffset
+                )
+                .onHover { isHovering = $0 }
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.74),
+                    value: activeHover
+                )
+        } else {
+            card
         }
-        .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .scaleEffect(GlassCardMotion.scale(isHovering: isHovering, reduceMotion: reduceMotion))
-        .offset(y: GlassCardMotion.verticalOffset(isHovering: isHovering, reduceMotion: reduceMotion))
-        .brightness(isHovering ? 0.018 : 0)
-        .shadow(
-            color: palette.shadow.opacity(
-                GlassCardMotion.shadowOpacity(isHovering: isHovering, reduceMotion: reduceMotion)
-            ),
-            radius: GlassCardVisualMetrics.shadowRadius,
-            y: GlassCardVisualMetrics.shadowVerticalOffset
-        )
-        .onHover { isHovering = $0 }
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.74),
-            value: isHovering
-        )
     }
 }

@@ -34,7 +34,7 @@ jobs:
             exit 1
           fi
           if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]]; then
-            echo "Expected a draft release containing the prebuilt DMG"
+            echo "Expected a draft release containing the prebuilt DMG and manifest"
             exit 1
           fi
 
@@ -47,7 +47,8 @@ jobs:
         run: |
           mkdir -p dist
           gh release download "v$RELEASE_VERSION" \
-            --pattern "Nexora-$RELEASE_VERSION.dmg" --dir dist
+            --pattern "Nexora-$RELEASE_VERSION.dmg" \
+            --pattern "Nexora-$RELEASE_VERSION.manifest.json" --dir dist
           chmod +x script/sign_release_assets.sh
           ./script/sign_release_assets.sh "$RELEASE_VERSION"
 

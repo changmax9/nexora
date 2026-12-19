@@ -4,7 +4,10 @@ public struct AppSettingsView: View {
     @Bindable private var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isLatencyTestURLFocused: Bool
+    @FocusState private var isWiFiSSIDFocused: Bool
     @State private var latencyTestURLDraft: String
+    @State private var wifiSSIDDraft = ""
+    @State private var wifiNewRuleMode: OutboundMode = .direct
 
     public init(store: AppStore) {
         self.store = store
@@ -14,7 +17,7 @@ public struct AppSettingsView: View {
     public var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(store.text(.settings))
                         .font(.system(size: 23, weight: .bold, design: .rounded))
@@ -25,6 +28,7 @@ public struct AppSettingsView: View {
 
                 glassSettings
                 startupSettings
+                wifiAutomationSettings
                 appearanceSettings
                 languageSettings
                 latencySettings
@@ -35,6 +39,12 @@ public struct AppSettingsView: View {
         .scrollIndicators(.hidden)
         .foregroundStyle(palette.primaryText)
         .environment(\.locale, store.language.locale)
+        .onAppear {
+            latencyTestURLDraft = store.latencyTestURL
+            store.refreshLaunchAtLoginStatus()
+            store.refreshWiFiStatus()
+        }
+        .onDisappear(perform: commitLatencyTestURL)
     }
 
     private var glassSettings: some View {
@@ -50,8 +60,10 @@ public struct AppSettingsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 12)
-                    Button(store.text(.resetGlassAppearance)) { store.resetGlassAppearance() }
-                        .controlSize(.small)
+                    LiquidActionButton(title: store.text(.resetGlassAppearance), symbol: "arrow.counterclockwise",
+                                       compact: true) {
+                        store.resetGlassAppearance()
+                    }
                 }
             }
             .padding(16)
@@ -69,6 +81,9 @@ public struct AppSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Slider(value: value, in: 0...1, step: 0.05)
+                .padding(.horizontal, 9)
+                .frame(minHeight: 31)
+                .background { LiquidControlWell(radius: 16) }
                 .accessibilityLabel(title)
                 .accessibilityValue(value.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
         }
@@ -81,11 +96,9 @@ public struct AppSettingsView: View {
                     Text(store.text(.launchAtLogin))
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                     Spacer()
-                    LiquidToggle(isOn: store.launchAtLogin) {
+                    LiquidToggle(title: store.text(.launchAtLogin), isOn: store.launchAtLogin) {
                         store.setLaunchAtLogin(!store.launchAtLogin)
                     }
-                    .accessibilityLabel(store.text(.launchAtLogin))
-                    .accessibilityAddTraits(store.launchAtLogin ? .isSelected : [])
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
@@ -96,15 +109,299 @@ public struct AppSettingsView: View {
                     Text(store.text(.autoConnectOnLaunch))
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                     Spacer()
-                    LiquidToggle(isOn: store.autoConnectOnLaunch) {
+                    LiquidToggle(title: store.text(.autoConnectOnLaunch), isOn: store.autoConnectOnLaunch) {
                         store.autoConnectOnLaunch.toggle()
                     }
-                    .accessibilityLabel(store.text(.autoConnectOnLaunch))
-                    .accessibilityAddTraits(store.autoConnectOnLaunch ? .isSelected : [])
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+
+                Divider().opacity(0.12)
+
+                HStack(alignment: .center, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.text(.hideDockIconWhenClosed))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(store.text(.hideDockIconWhenClosedHint))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    LiquidToggle(title: store.text(.hideDockIconWhenClosed), isOn: store.hideDockIconWhenClosed) {
+                        store.hideDockIconWhenClosed.toggle()
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
             }
+        }
+    }
+
+    private var wifiAutomationSettings: some View {
+        let accent = store.accent.color(for: colorScheme)
+        let palette = GlassPalette(colorScheme: colorScheme, accent: accent)
+        return SettingsGroup(title: store.text(.wifiAutomation), symbol: "wifi") {
+            VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.text(.wifiAutomationEnable))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(store.text(.wifiAutomationHint))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    LiquidToggle(title: store.text(.wifiAutomationEnable), isOn: store.wifiAutomationEnabled) {
+                        store.setWiFiAutomationEnabled(!store.wifiAutomationEnabled)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+
+                Divider().opacity(0.12)
+
+                HStack(alignment: .center, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.text(.wifiAutomationRestoreMode))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(store.text(.wifiAutomationRestoreModeHint))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    LiquidToggle(
+                        title: store.text(.wifiAutomationRestoreMode),
+                        isOn: store.wifiAutomationRestorePreviousMode
+                    ) {
+                        store.wifiAutomationRestorePreviousMode.toggle()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+
+                Divider().opacity(0.12)
+
+                wifiStatusRow(accent: accent, palette: palette)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+
+                Divider().opacity(0.12)
+
+                wifiRuleComposer(palette: palette)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+
+                Divider().opacity(0.12)
+
+                if store.wifiNetworkRules.isEmpty {
+                    Text(store.text(.wifiNoRulesHint))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(store.wifiNetworkRules) { rule in
+                            wifiRuleRow(rule, accent: accent, palette: palette)
+                            if rule.id != store.wifiNetworkRules.last?.id {
+                                Divider().opacity(0.10).padding(.leading, 40)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func wifiStatusRow(accent: Color, palette: GlassPalette) -> some View {
+        if store.wifiLocationAuthorization.canReadSSID {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: store.currentWiFiSSID != nil ? "wifi" : "wifi.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(store.activeWiFiRuleID != nil ? accent : palette.secondaryText)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.text(.wifiCurrentNetwork))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                    Text(store.currentWiFiSSID ?? store.text(.wifiNotConnected))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(store.currentWiFiSSID != nil ? palette.primaryText : palette.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    store.refreshWiFiStatus()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(LiquidGlassButtonStyle(radius: 9, pressedScale: 0.92))
+                .help(store.text(.refresh))
+                .accessibilityLabel(store.text(.refresh))
+
+                if let currentSSID = store.currentWiFiSSID {
+                    LiquidActionButton(
+                        title: store.text(.wifiUseCurrent),
+                        symbol: "plus.circle",
+                        tint: accent.opacity(0.24),
+                        compact: true
+                    ) {
+                        wifiSSIDDraft = currentSSID
+                        isWiFiSSIDFocused = true
+                    }
+                }
+            }
+        } else {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: store.wifiLocationAuthorization.needsSystemSettings ? "location.slash" : "location.circle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.text(.wifiLocationPermissionTitle))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                    Text(store.text(.wifiLocationPermissionHint))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if store.wifiLocationAuthorization.needsSystemSettings {
+                    LiquidActionButton(
+                        title: store.text(.wifiOpenLocationSettings),
+                        symbol: "gear",
+                        tint: accent.opacity(0.24),
+                        compact: true
+                    ) {
+                        store.openWiFiLocationSettings()
+                    }
+                } else {
+                    LiquidActionButton(
+                        title: store.text(.wifiGrantAccess),
+                        symbol: "location",
+                        tint: accent.opacity(0.24),
+                        compact: true
+                    ) {
+                        store.requestWiFiLocationAuthorization()
+                    }
+                }
+            }
+        }
+    }
+
+    private func wifiRuleComposer(palette: GlassPalette) -> some View {
+        let canAdd = !WiFiNetworkRule.normalizedSSID(wifiSSIDDraft).isEmpty
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                wifiSSIDField(palette: palette)
+                    .frame(minWidth: 200)
+                wifiNewRuleModePicker
+                LiquidActionButton(title: store.text(.addRule), symbol: "plus", compact: true) {
+                    addWiFiRule()
+                }
+                .disabled(!canAdd)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                wifiSSIDField(palette: palette)
+                HStack(spacing: 10) {
+                    wifiNewRuleModePicker
+                    Spacer(minLength: 0)
+                    LiquidActionButton(title: store.text(.addRule), symbol: "plus", compact: true) {
+                        addWiFiRule()
+                    }
+                    .disabled(!canAdd)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+    }
+
+    private func wifiSSIDField(palette: GlassPalette) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.tertiaryText)
+                .accessibilityHidden(true)
+            TextField(store.text(.wifiSSIDPlaceholder), text: $wifiSSIDDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .accessibilityLabel(store.text(.wifiSSIDPlaceholder))
+                .focused($isWiFiSSIDFocused)
+                .onSubmit(addWiFiRule)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .modifier(LiquidFieldSurface(radius: 10, focused: isWiFiSSIDFocused))
+    }
+
+    private var wifiNewRuleModePicker: some View {
+        PillSegment(
+            values: OutboundMode.allCases,
+            selection: $wifiNewRuleMode,
+            compact: true
+        ) { store.text($0.titleKey) }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func wifiRuleRow(_ rule: WiFiNetworkRule, accent: Color, palette: GlassPalette) -> some View {
+        let isActive = rule.id == store.activeWiFiRuleID
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "wifi")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isActive ? accent : (rule.isEnabled ? palette.secondaryText : palette.tertiaryText))
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            Text(rule.ssid)
+                .font(.system(size: 12, weight: isActive ? .bold : .semibold, design: .rounded))
+                .foregroundStyle(rule.isEnabled ? palette.primaryText : palette.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(rule.ssid)
+            Spacer(minLength: 8)
+            PillSegment(
+                values: OutboundMode.allCases,
+                selection: Binding(
+                    get: { rule.mode },
+                    set: { store.updateWiFiRule(id: rule.id, mode: $0) }
+                ),
+                compact: true
+            ) { store.text($0.titleKey) }
+            .fixedSize(horizontal: true, vertical: false)
+            LiquidToggle(title: rule.ssid, isOn: rule.isEnabled) {
+                store.setWiFiRuleEnabled(id: rule.id, isEnabled: !rule.isEnabled)
+            }
+            Button {
+                store.removeWiFiRule(id: rule.id)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidRowStyle(radius: 8))
+            .foregroundStyle(palette.secondaryText)
+            .help(store.text(.deleteRule))
+            .accessibilityLabel("\(store.text(.deleteRule)) \(rule.ssid)")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private func addWiFiRule() {
+        if store.addWiFiRule(ssid: wifiSSIDDraft, mode: wifiNewRuleMode) {
+            wifiSSIDDraft = ""
         }
     }
 
@@ -139,11 +436,9 @@ public struct AppSettingsView: View {
                     Text(store.text(.reduceMotion))
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                     Spacer()
-                    LiquidToggle(isOn: store.reduceMotion) {
+                    LiquidToggle(title: store.text(.reduceMotion), isOn: store.reduceMotion) {
                         store.reduceMotion.toggle()
                     }
-                    .accessibilityLabel(store.text(.reduceMotion))
-                    .accessibilityAddTraits(store.reduceMotion ? .isSelected : [])
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
@@ -164,11 +459,7 @@ public struct AppSettingsView: View {
                             .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
-                            .modifier(SettingsControlGlass())
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .strokeBorder(isLatencyTestURLFocused ? Color.accentColor : .clear, lineWidth: 2)
-                            }
+                            .modifier(LiquidFieldSurface(radius: 10, focused: isLatencyTestURLFocused))
                             .accessibilityLabel(store.text(.latencyTestURL))
                             .focused($isLatencyTestURLFocused)
                             .onSubmit(commitLatencyTestURL)
@@ -179,27 +470,19 @@ public struct AppSettingsView: View {
                             }
                             .frame(maxWidth: 360)
                     }
-                    HStack(spacing: 6) {
-                        Spacer()
-                        ForEach(LatencyTestPlan.presetURLs) { preset in
-                            let isSelected = store.latencyTestURL == preset.url
-                            Button(preset.title) {
-                                latencyTestURLDraft = preset.url
+                    PillSegment(
+                        values: LatencyTestPlan.presetURLs,
+                        selection: Binding(
+                            get: { latencyTestURLDraft },
+                            set: { url in
+                                latencyTestURLDraft = url
                                 commitLatencyTestURL()
                             }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(
-                                isSelected
-                                    ? store.accent.color(for: colorScheme).opacity(0.22)
-                                    : Color.primary.opacity(0.06),
-                                in: Capsule(style: .continuous)
-                            )
-                            .foregroundStyle(isSelected ? store.accent.color(for: colorScheme) : .secondary)
-                        }
-                    }
+                        ),
+                        compact: true
+                    ) { $0.title }
+                    .fixedSize()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -216,18 +499,16 @@ public struct AppSettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    LiquidToggle(isOn: store.unifiedDelay) {
+                    LiquidToggle(title: store.text(.unifiedDelay), isOn: store.unifiedDelay) {
                         store.unifiedDelay.toggle()
                     }
-                    .accessibilityLabel(store.text(.unifiedDelay))
-                    .accessibilityAddTraits(store.unifiedDelay ? .isSelected : [])
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
 
                 Divider().opacity(0.12)
 
-                HStack(alignment: .firstTextBaseline, spacing: 18) {
+                HStack(alignment: .center, spacing: 18) {
                     Text(store.text(.latencyTestTimeout))
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                     Spacer()
@@ -255,19 +536,13 @@ public struct AppSettingsView: View {
                         .disabled(store.latencyTestTimeoutMilliseconds >= LatencyTestSettings.maximumTimeoutMilliseconds)
                         .accessibilityLabel("\(store.text(.latencyTestTimeout)) + 500 ms")
                     }
-                    .buttonStyle(.plain)
-                    .padding(5)
-                    .modifier(SettingsControlGlass())
+                    .buttonStyle(LiquidGlassButtonStyle(radius: 10, pressedScale: 0.92))
+                    .padding(4)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
             }
         }
-        .onAppear {
-            latencyTestURLDraft = store.latencyTestURL
-            store.refreshLaunchAtLoginStatus()
-        }
-        .onDisappear(perform: commitLatencyTestURL)
     }
 
     private var languageSettings: some View {
@@ -305,6 +580,48 @@ public struct AppSettingsView: View {
                         store.requestManualUpdateCheck()
                     }
                     .disabled(store.isCheckingForUpdates)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+
+                Divider().opacity(0.12)
+
+                HStack(alignment: .center, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.text(.automaticUpdates))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(store.text(.automaticUpdatesHint))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    LiquidToggle(
+                        title: store.text(.automaticUpdates),
+                        isOn: store.automaticallyInstallUpdates
+                    ) {
+                        store.automaticallyInstallUpdates.toggle()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+
+                Divider().opacity(0.12)
+
+                HStack(alignment: .center, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.text(.anonymousTelemetry))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(store.text(.anonymousTelemetryHint))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    LiquidToggle(
+                        title: store.text(.anonymousTelemetry),
+                        isOn: store.anonymousTelemetryEnabled
+                    ) {
+                        store.anonymousTelemetryEnabled.toggle()
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
@@ -413,8 +730,13 @@ private struct AccentColorPicker: View {
                         selection = accent
                     } label: {
                         ZStack {
-                            Circle()
-                                .fill(swatch)
+                            Circle().fill(swatch)
+                                .overlay {
+                                    Circle().strokeBorder(
+                                        LinearGradient(colors: [.white.opacity(0.65), .clear, .white.opacity(0.28)],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1
+                                    )
+                                }
                             if isSelected {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 10, weight: .heavy))
@@ -426,16 +748,16 @@ private struct AccentColorPicker: View {
                         .overlay {
                             Circle()
                                 .strokeBorder(
-                                    isSelected ? palette.primaryText : palette.cardStroke,
-                                    lineWidth: isSelected ? 1.8 : 0.8
+                                    isSelected ? palette.primaryText : .clear,
+                                    lineWidth: 1.4
                                 )
                         }
-                        .scaleEffect(isSelected ? 1 : 0.94)
                         .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AccentSwatchButtonStyle())
                     .help(accent.title)
                     .accessibilityLabel(accent.title)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityValue(isSelected ? selectedTitle : "")
                     .animation(
                         reduceMotion ? nil : .easeOut(duration: 0.16),
@@ -448,13 +770,39 @@ private struct AccentColorPicker: View {
     }
 }
 
+private struct AccentSwatchButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        AccentSwatchButtonBody(label: configuration.label, isPressed: configuration.isPressed)
+    }
+}
+
+private struct AccentSwatchButtonBody<Label: View>: View {
+    let label: Label
+    let isPressed: Bool
+    @State private var isHovering = false
+    @Environment(\.clashGlassReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let scale = LiquidControlMotion.scale(
+            isHovering: isHovering, isPressed: isPressed, reduceMotion: reduceMotion,
+            hoverScale: 1.055, pressedScale: 0.90
+        )
+        label
+            .scaleEffect(scale)
+            .brightness(isHovering && !isPressed ? 0.04 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovering)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isPressed)
+            .onHover { isHovering = $0 }
+    }
+}
+
 private struct SettingsGroup<Content: View>: View {
     let title: String
     let symbol: String
     @ViewBuilder let content: Content
 
     var body: some View {
-        GlassCard(radius: 16, padding: 0) {
+        GlassCard(radius: 16, padding: 0, interactive: false) {
             VStack(spacing: 0) {
                 Label(title, systemImage: symbol)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
@@ -505,15 +853,5 @@ private struct SettingsLegalNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-    }
-}
-
-private struct SettingsControlGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: 10))
-        } else {
-            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        }
     }
 }

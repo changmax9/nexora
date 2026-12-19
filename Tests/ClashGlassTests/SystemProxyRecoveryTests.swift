@@ -205,10 +205,12 @@ private final class ProxyRecoveryRecorder: Sendable {
     let events = Mutex<[String]>([])
     let off = SystemProxySettings(enabled: false, host: "", port: 0)
     let original = SystemProxySnapshot(web: off, secureWeb: off, socks: off, bypassDomains: ["internal"])
+    let simulation = SimulatedProxySettings(original)
     var proxy = SystemProxyService(capture: { service in
         events.withLock { $0.append("read " + service) }
-        return original
+        return simulation.snapshot
     }, apply: { command in
+        simulation.apply(command)
         let service = try #require(command.steps.first?.arguments[1])
         let action = command.continuesAfterFailure ? "restore " : "enable "
         events.withLock { $0.append(action + service) }
@@ -228,8 +230,8 @@ private final class ProxyRecoveryRecorder: Sendable {
     await store.applySystemProxy(enabled: true)
     path.withLock { $0 = new }
     await store.primaryNetworkDidChange()
-    #expect(events.withLock { $0 } == ["read Office Wi-Fi", "enable Office Wi-Fi", "read Renamed Wireless",
-            "restore Renamed Wireless", "read Renamed Wireless", "read Dock Ethernet", "enable Dock Ethernet"])
+    #expect(events.withLock { $0 } == ["read Office Wi-Fi", "enable Office Wi-Fi", "read Office Wi-Fi", "read Renamed Wireless",
+            "restore Renamed Wireless", "read Renamed Wireless", "read Dock Ethernet", "enable Dock Ethernet", "read Dock Ethernet"])
     #expect(try SystemProxyRecoveryRepository(rootURL: root).load()?.serviceID == "b")
     await store.applySystemProxy(enabled: false)
     #expect(try SystemProxyRecoveryRepository(rootURL: root).load() == nil)

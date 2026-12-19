@@ -22,7 +22,7 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 TAG="v$VERSION"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIST_DIR="$ROOT_DIR/dist"
+DIST_DIR="${NEXORA_DIST_DIR:-$ROOT_DIR/dist}"
 APP_BUNDLE="$DIST_DIR/Nexora.app"
 DMG_NAME="Nexora-$VERSION.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
@@ -39,6 +39,7 @@ if [[ "$PACKAGE_MODE" == release && -z "${SPARKLE_PRIVATE_KEY:-}" ]]; then
   exit 1
 fi
 
+NEXORA_RECORD_BUILD=1 \
 APP_VERSION="$VERSION" \
 APP_BUILD="$BUILD_NUMBER" \
 SPARKLE_ENABLE_AUTOMATIC_CHECKS="$([[ "$PACKAGE_MODE" == --local ]] && echo false || echo true)" \
@@ -49,7 +50,7 @@ if [[ ! -x "$APP_BUNDLE/Contents/Resources/mihomo" ]]; then
   echo "error: packaged app is missing the Mihomo core" >&2
   exit 1
 fi
-if [[ "$("$APP_BUNDLE/Contents/Resources/mihomo" -v)" != *"Mihomo Meta v1.19.34-nexora.1 "* ]]; then
+if [[ "$("$APP_BUNDLE/Contents/Resources/mihomo" -v)" != *"Mihomo Meta v1.19.35-nexora.1 "* ]]; then
   echo "error: run script/build_patched_mihomo.sh before packaging" >&2
   exit 1
 fi
@@ -78,6 +79,10 @@ rm -f "$DMG_PATH" "$APPCAST_PATH"
   "$DMG_PATH"
 
 /usr/bin/hdiutil verify "$DMG_PATH"
+MANIFEST="$DIST_DIR/Nexora-$VERSION.manifest.json"
+python3 "$ROOT_DIR/script/verify_bundle.py" --app "$APP_BUNDLE" --version "$VERSION" \
+  --build "$BUILD_NUMBER" --dmg "$DMG_PATH" --write-manifest "$MANIFEST"
+echo "Candidate manifest: $MANIFEST"
 if [[ "$PACKAGE_MODE" != release ]]; then
   echo "Prebuilt DMG (Sparkle appcast signed separately): $DMG_PATH"
   exit 0

@@ -4,6 +4,7 @@ import Foundation
 public enum MihomoAPIEndpoint: Equatable, Sendable {
     case version
     case configs
+    case rules
     case proxies
     case proxyProviders
     case connections
@@ -66,6 +67,8 @@ public struct MihomoAPIRequest: Sendable {
         switch endpoint {
         case .version:
             return baseURL.appendingPathComponent("version")
+        case .rules:
+            return baseURL.appendingPathComponent("rules")
         case .configs, .updateConfigs:
             return baseURL.appendingPathComponent("configs")
         case let .reloadConfig(_, force):
@@ -156,7 +159,7 @@ public struct MihomoAPIRequest: Sendable {
 
     private func method(for endpoint: MihomoAPIEndpoint) -> String {
         switch endpoint {
-        case .version, .configs, .proxies, .proxyProviders, .connections, .traffic,
+        case .version, .configs, .rules, .proxies, .proxyProviders, .connections, .traffic,
              .groupDelay, .delayTest, .providerDelayTest:
             "GET"
         case .updateConfigs:
@@ -412,6 +415,7 @@ enum MihomoAPIDecoder {
                 host: "\(host)\(port)",
                 rule: ruleParts.joined(separator: ","),
                 chain: item.chains.joined(separator: " / "),
+                chainHops: item.chains,
                 traffic: TrafficUsageTotals(uploadBytes: item.upload, downloadBytes: item.download),
                 application: application, ownerQuery: application == .unknown ? ConnectionOwnerQuery(item) : nil
             )
@@ -438,15 +442,66 @@ enum MihomoAPIDecoder {
 
     static func regionCode(from name: String) -> String {
         let upper = name.uppercased()
-        let matches: [(String, String)] = [
-            ("香港", "HK"), ("日本", "JP"), ("新加坡", "SG"), ("台湾", "TW"),
-            ("韓国", "KR"), ("韩国", "KR"), ("美国", "US"), ("德國", "DE"),
-            ("德国", "DE"), ("土耳其", "TR"),
-            ("HONG KONG", "HK"), ("HK", "HK"), ("TOKYO", "JP"), ("JAPAN", "JP"), ("JP", "JP"),
-            ("SINGAPORE", "SG"), ("SG", "SG"), ("TAIWAN", "TW"), ("TW", "TW"),
-            ("KOREA", "KR"), ("SEOUL", "KR"), ("US", "US"), ("LOS ANGELES", "US"),
+        let phraseMatches: [(String, String)] = [
+            ("香港", "HK"), ("HONG KONG", "HK"), ("HONGKONG", "HK"), ("🇭🇰", "HK"),
+            ("日本", "JP"), ("东京", "JP"), ("東京", "JP"), ("大阪", "JP"),
+            ("TOKYO", "JP"), ("OSAKA", "JP"), ("JAPAN", "JP"), ("🇯🇵", "JP"),
+            ("新加坡", "SG"), ("狮城", "SG"), ("獅城", "SG"), ("SINGAPORE", "SG"), ("🇸🇬", "SG"),
+            ("台湾", "TW"), ("台灣", "TW"), ("台北", "TW"), ("臺北", "TW"),
+            ("TAIWAN", "TW"), ("TAIPEI", "TW"), ("🇹🇼", "TW"),
+            ("韓国", "KR"), ("韩国", "KR"), ("韓國", "KR"), ("首尔", "KR"), ("首爾", "KR"),
+            ("KOREA", "KR"), ("SEOUL", "KR"), ("🇰🇷", "KR"),
+            ("美国", "US"), ("美國", "US"), ("洛杉矶", "US"), ("洛杉磯", "US"),
+            ("圣何塞", "US"), ("聖何塞", "US"), ("西雅图", "US"), ("西雅圖", "US"),
+            ("纽约", "US"), ("紐約", "US"), ("旧金山", "US"), ("舊金山", "US"),
+            ("硅谷", "US"), ("芝加哥", "US"), ("达拉斯", "US"), ("達拉斯", "US"),
+            ("美西", "US"), ("美东", "US"), ("美東", "US"),
+            ("LOS ANGELES", "US"), ("SAN JOSE", "US"), ("SEATTLE", "US"), ("NEW YORK", "US"),
+            ("SAN FRANCISCO", "US"), ("SILICON VALLEY", "US"), ("CHICAGO", "US"),
+            ("DALLAS", "US"), ("PHOENIX", "US"), ("MIAMI", "US"),
+            ("UNITED STATES", "US"), ("AMERICA", "US"), ("🇺🇸", "US"),
+            ("英国", "UK"), ("英國", "UK"), ("伦敦", "UK"), ("倫敦", "UK"),
+            ("UNITED KINGDOM", "UK"), ("LONDON", "UK"), ("BRITAIN", "UK"), ("🇬🇧", "UK"),
+            ("德國", "DE"), ("德国", "DE"), ("法兰克福", "DE"), ("法蘭克福", "DE"),
+            ("GERMANY", "DE"), ("FRANKFURT", "DE"), ("BERLIN", "DE"), ("🇩🇪", "DE"),
+            ("法国", "FR"), ("法國", "FR"), ("巴黎", "FR"), ("FRANCE", "FR"), ("PARIS", "FR"), ("🇫🇷", "FR"),
+            ("荷兰", "NL"), ("荷蘭", "NL"), ("阿姆斯特丹", "NL"), ("NETHERLANDS", "NL"), ("AMSTERDAM", "NL"), ("🇳🇱", "NL"),
+            ("加拿大", "CA"), ("多伦多", "CA"), ("多倫多", "CA"), ("温哥华", "CA"), ("溫哥華", "CA"),
+            ("CANADA", "CA"), ("TORONTO", "CA"), ("VANCOUVER", "CA"), ("🇨🇦", "CA"),
+            ("澳大利亚", "AU"), ("澳大利亞", "AU"), ("澳洲", "AU"), ("悉尼", "AU"), ("墨尔本", "AU"),
+            ("AUSTRALIA", "AU"), ("SYDNEY", "AU"), ("MELBOURNE", "AU"), ("🇦🇺", "AU"),
+            ("土耳其", "TR"), ("伊斯坦布尔", "TR"), ("TURKEY", "TR"), ("ISTANBUL", "TR"), ("🇹🇷", "TR"),
+            ("印度", "IN"), ("孟买", "IN"), ("INDIA", "IN"), ("MUMBAI", "IN"), ("🇮🇳", "IN"),
+            ("俄罗斯", "RU"), ("俄羅斯", "RU"), ("莫斯科", "RU"), ("RUSSIA", "RU"), ("MOSCOW", "RU"), ("🇷🇺", "RU"),
         ]
-        return matches.first { upper.contains($0.0) }?.1 ?? "Proxy"
+        if let matched = phraseMatches.first(where: { upper.contains($0.0) }) {
+            return matched.1
+        }
+        // Match short country/airport codes only as standalone alphabetic tokens so names
+        // like "CLASH", "RELAY", "CUSTOM", or "DEFAULT" are not misclassified.
+        let tokenCodes: [String: String] = [
+            "HK": "HK", "HKG": "HK",
+            "JP": "JP", "NRT": "JP", "HND": "JP", "KIX": "JP",
+            "SG": "SG", "SGP": "SG", "SIN": "SG",
+            "TW": "TW", "TPE": "TW",
+            "KR": "KR", "ICN": "KR",
+            "US": "US", "USA": "US", "LA": "US", "LAX": "US", "SJC": "US", "SEA": "US", "NYC": "US", "SFO": "US", "DFW": "US",
+            "UK": "UK", "GB": "UK", "LHR": "UK",
+            "DE": "DE", "FRA": "DE",
+            "FR": "FR", "CDG": "FR",
+            "NL": "NL", "AMS": "NL",
+            "CA": "CA", "YYZ": "CA", "YVR": "CA",
+            "AU": "AU", "SYD": "AU",
+            "TR": "TR", "IST": "TR",
+            "IN": "IN", "BOM": "IN",
+            "RU": "RU",
+        ]
+        for token in upper.split(whereSeparator: { !$0.isLetter || !$0.isASCII }) {
+            if let code = tokenCodes[String(token)] {
+                return code
+            }
+        }
+        return "Proxy"
     }
 
 }
@@ -542,11 +597,14 @@ private struct ProxyHistory: Decodable {
         return Self.parseISO8601Date(time)
     }
 
+    private static let fractionalISO8601 = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardISO8601 = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     private static func parseISO8601Date(_ string: String) -> Date? {
-        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string) {
+        if let date = try? fractionalISO8601.parse(string) {
             return date
         }
-        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(string)
+        return try? standardISO8601.parse(string)
     }
 }
 

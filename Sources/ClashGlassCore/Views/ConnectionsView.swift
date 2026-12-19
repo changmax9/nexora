@@ -2,23 +2,21 @@ import SwiftUI
 
 struct ConnectionsView: View {
     @Bindable var store: AppStore
-    @State private var query = ""
-    @State private var localOwners: [ConnectionOwnerQuery: ConnectionApplication] = [:]
+    @State var list = ConnectionListStore()
     @AppStorage("connectionListGrouping") private var grouping = ConnectionGrouping.connections
 
     var body: some View {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let usesLocalLookup = grouping == .applications && store.allowsConnectionProcessLookup
-        let ownerQueries: Set<ConnectionOwnerQuery> = usesLocalLookup ? Set(store.connections.compactMap(\.ownerQuery)) : []
-        let entries = ownerQueries.isEmpty ? store.connections : store.connections.map { entry in
-            guard let key = entry.ownerQuery, let owner = localOwners[key] else { return entry }
-            var resolved = entry
-            resolved.application = owner
-            return resolved
-        }
-        let visibleConnections = search.isEmpty ? entries : entries.filter { $0.matches(search, language: store.language) }
+        @Bindable var list = list
+        let search = list.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = ConnectionListStore.Request(
+            session: store.runtimeGeneration, revision: store.telemetry.connectionRevision,
+            language: store.language, query: search, grouped: grouping == .applications,
+            lookup: store.allowsConnectionProcessLookup, visible: store.isMainWindowVisible
+        )
+        let rows = list.rows(for: request)
+        let visibleConnections = rows.entries
         FeaturePage(
-            searchText: $query,
+            searchText: $list.query,
             placeholder: "\(store.text(.search)) \(store.text(.connections))",
             actions: [
                 .init(id: "closeAll", title: store.text(.closeAll), symbol: "trash") {
@@ -54,36 +52,19 @@ struct ConnectionsView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     LazyVStack(spacing: 8) {
-                        ForEach(ApplicationConnectionGroup.groups(for: visibleConnections, language: store.language)) { group in
+                        ForEach(rows.groups) { group in
                             ApplicationConnectionsSection(group: group, language: store.language, query: search) {
                                 connectionTable(group.connections)
                             }
                         }
                     }
                 } else {
-                    GlassCard(radius: 16, padding: 0) { connectionTable(visibleConnections) }
+                    GlassCard(radius: 16, padding: 0, interactive: false) { connectionTable(visibleConnections) }
                 }
             }
         }
-        .task(id: ownerQueries) {
-            let retained = localOwners.filter { ownerQueries.contains($0.key) }
-            let missing = ownerQueries.subtracting(retained.keys)
-            guard !missing.isEmpty else {
-                if retained.count != localOwners.count {
-                    localOwners = retained
-                }
-                return
-            }
-            if !retained.isEmpty {
-                do {
-                    try await Task.sleep(for: .milliseconds(350))
-                } catch {
-                    return
-                }
-            }
-            let found = await LocalConnectionAttribution.lookup(missing)
-            guard !Task.isCancelled else { return }
-            localOwners = retained.merging(found) { _, new in new }
+        .task(id: request) {
+            await list.refresh(request, entries: store.connections)
         }
     }
 
@@ -122,7 +103,7 @@ private struct ApplicationConnectionsSection<Rows: View>: View {
     }
 
     var body: some View {
-        GlassCard(radius: 14, padding: 0) {
+        GlassCard(radius: 14, padding: 0, interactive: false) {
             VStack(alignment: .leading, spacing: 0) {
                 VStack {
                     Button {
@@ -157,7 +138,7 @@ private struct ApplicationConnectionsSection<Rows: View>: View {
                         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidRowStyle(radius: 14))
                     .accessibilityHint(language.text(currentlyExpanded ? .collapse : .expand))
                 }
                 .accessibilityElement(children: .contain)
@@ -241,14 +222,18 @@ struct ConnectionRow: View {
                     .lineLimit(1)
                     .frame(width: 64, alignment: .trailing)
                 if showsBlock {
-                    LiquidIconButton(
-                        title: closeTitle,
-                        symbol: "xmark",
-                        tint: palette.secondaryText.opacity(0.14),
-                        size: 24
-                    ) {
+                    Button {
                         closeAction?()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(LiquidRowStyle(radius: 8))
+                    .help(closeTitle)
+                    .accessibilityLabel(closeTitle)
                     .frame(width: 32)
                 }
             }

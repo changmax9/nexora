@@ -1,4 +1,6 @@
+import AppKit
 import Darwin
+import SwiftUI
 import Foundation
 import Synchronization
 import Testing
@@ -7,12 +9,379 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct RuntimeLifecycleRegressionTests {
+    @Test func runtimeSnapshotSeparatesIntentFromConfirmedSession() async throws {
+        let helper = FakePrivilegedTUNRuntime()
+        let f = try await RuntimeLifecycleFixture.make(privilegedTUN: helper)
+        defer { f.cleanup() }
+        await f.store.setTunEnabled(true)
+        await f.store.refreshVisibleProxies()
+        #expect(f.store.runtimeSnapshot.phase == .stopped)
+        #expect(f.store.runtimeSnapshot.stagedTUN == true && !f.store.runtimeSnapshot.tun)
+        #expect(!f.core.isProcessRunning && helper.startCount == 0)
+        try await f.startController()
+        #expect(f.store.runtimeSnapshot.phase == .controllerOnly)
+        #expect(f.store.runtimeSnapshot.controller == .ordinary)
+        #expect(!f.store.runtimeSnapshot.tun && !f.store.runtimeSnapshot.systemProxy)
+        try await f.startVPN()
+        #expect(f.store.runtimeSnapshot.phase == .connected)
+        #expect(f.store.runtimeSnapshot.controller == .privileged)
+        #expect(f.store.runtimeSnapshot.tun && f.store.runtimeSnapshot.systemProxy)
+        await f.store.shutdownRuntime()
+        #expect(f.store.runtimeSnapshot.phase == .stopped && !f.store.runtimeSnapshot.tun)
+        #expect(f.store.runtimeSnapshot.stagedTUN == true)
+    }
+
+    @Test func aFailureAfterProfilePreflightRestoresThePreviousLiveSession() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        try await f.startVPN()
+        await f.store.setOutboundMode(.global)
+        f.controller.state.withLock { $0.rejectTunAtPort = 42790 }
+        await f.store.selectManagedProfile(f.profileB.id)
+        #expect(f.store.lastErrorMessage != nil)
+        #expect(f.store.isStarted && f.store.isSystemProxyEnabled && f.core.isProcessRunning)
+        #expect(f.store.selectedManagedProfileID == f.profileA.id)
+        #expect(try f.repository.selectedProfileID() == f.profileA.id)
+        #expect(f.store.selectedMode == .global && f.store.httpPort == 41790)
+        await f.store.refreshRuntimeConfiguration()
+        #expect(f.store.selectedMode == .global)
+    }
+
+    @Test func routingPersistenceFailureRestoresRunningRules() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        try await f.startVPN()
+        f.controller.state.withLock { $0.supportsHotReload = true }
+        let path = f.repository.rootURL.appendingPathComponent("routing-overrides.json")
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        await f.store.addRoutingOverride(input: "no-save.example", policy: .direct)
+        #expect(f.store.isStarted && f.store.isSystemProxyEnabled)
+        #expect(f.store.routingOverrides.isEmpty && f.store.lastErrorMessage != nil)
+        let yaml = try String(contentsOf: f.repository.runtimeConfigURL, encoding: .utf8)
+        #expect(!yaml.contains("no-save.example"))
+    }
+
+    @Test func asyncTerminationWaitsForVerifiedRecoveryAndAllowsRetry() async throws {
+        let f = try await RuntimeLifecycleFixture.make(restoreFailuresRemaining: 1)
+        defer { f.cleanup() }
+        try await f.startVPN()
+        #expect(!(await f.store.prepareForTermination()))
+        #expect(f.store.runtimeSnapshot.phase == .cleanupPending && f.core.isProcessRunning)
+        #expect(await f.store.prepareForTermination())
+        #expect(!f.core.isProcessRunning && f.store.runtimeSnapshot.phase == .stopped)
+        #expect(try SystemProxyRecoveryRepository(rootURL: f.repository.rootURL).load() == nil)
+    }
+
+    @Test func removingAProfileDiscardsOnlyItsOwnSavedSelectors() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        let choices = ProxySelectionRepository(rootURL: f.repository.rootURL)
+        try choices.save(selector: "Routes", node: "Alpha", profileID: f.profileA.id)
+        try choices.save(selector: "Routes", node: "Beta", profileID: f.profileB.id)
+        await f.store.removeManagedProfile(f.profileB.id)
+        #expect(try choices.selections(profileID: f.profileB.id).isEmpty)
+        #expect(try choices.selections(profileID: f.profileA.id)["Routes"] == "Alpha")
+    }
+
+    @Test func selectorDiskFailureCompensatesBeforeClosingConnections() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        f.controller.state.withLock { $0.selectedProxy = "Alpha" }
+        try await f.startController()
+        let location = f.repository.rootURL.appendingPathComponent("proxy-selections.json")
+        try FileManager.default.createDirectory(at: location, withIntermediateDirectories: true)
+        await f.store.selectProxyRemote(groupName: "Routes", nodeName: "Beta")
+        #expect(f.store.lastErrorMessage != nil)
+        #expect(f.store.menuBarSelectedNodeName == "Alpha")
+        #expect(f.controller.state.withLock { $0.selectedProxy == "Alpha" && $0.closeAllConnectionsRequestCount == 0 })
+    }
+
+    @Test func unclearConfigReadbackNeverEnablesSystemProxy() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        try await f.startController()
+        f.controller.state.withLock { $0.rejectConfigRead = true }
+        await f.store.toggleRuntime(configPath: f.store.configPath)
+        #expect(!f.store.isStarted && f.proxyCommands.isEmpty)
+        #expect(f.store.lastErrorMessage != nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["NEXORA_PRESENTATION_TESTS"] == "1"))
+    func dashboardStartAndSwitchesUseTheVerifiedSession() async throws {
+        _ = NSApplication.shared
+        let helper = FakePrivilegedTUNRuntime()
+        let f = try await RuntimeLifecycleFixture.make(privilegedTUN: helper)
+        defer { f.cleanup() }
+        let store = f.store
+        store.language = .simplifiedChinese
+        let host = NSHostingView(rootView: ContentView(store: store).defaultAppStorage(f.defaults))
+        let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 900, height: 600),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setContentSize(.init(width: 900, height: 600))
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(120))
+
+        // Synthesized events stay in the test window. The real controller, helper,
+        // networksetup, announcement feed and login items are all replaced.
+        func click(_ x: CGFloat, _ y: CGFloat, until done: () -> Bool) async throws {
+            host.layoutSubtreeIfNeeded()
+            let location = host.convert(CGPoint(x: x, y: host.isFlipped ? y : host.bounds.height - y), to: nil)
+            func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                    pressure: type == .leftMouseDown ? 1 : 0
+                ))
+            }
+            window.sendEvent(try mouse(.leftMouseDown))
+            window.sendEvent(try mouse(.leftMouseUp))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+            while (!done() || store.isRuntimeTransitioning), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            try #require(done() && !store.isRuntimeTransitioning, "No confirmed change for click at \(x), \(y)")
+            try await Task.sleep(for: .milliseconds(65))
+        }
+
+        try await click(756, 36) { store.isStarted && store.isSystemProxyEnabled }
+        #expect(!store.isTunEnabled && helper.startCount == 0)
+        try await click(810, 150) { !store.isSystemProxyEnabled }
+        #expect(store.isStarted)
+        try await click(756, 36) { !store.isStarted }
+        try await click(756, 36) { store.isStarted && store.isSystemProxyEnabled }
+        #expect(!store.isTunEnabled && helper.startCount == 0)
+        try await click(809, 250) { store.runtimeSnapshot.tun }
+        #expect(store.isSystemProxyEnabled && helper.startCount == 1)
+        try await click(180, 410) { store.selectedMode == .global }
+        try await click(756, 36) { !store.isStarted && !store.isSystemProxyEnabled }
+        #expect(!helper.isRunning)
+    }
+
+    @Test func manualStartAlwaysVerifiesProxyAfterOfflineToggles() async throws {
+        let helper = FakePrivilegedTUNRuntime()
+        let f = try await RuntimeLifecycleFixture.make(privilegedTUN: helper)
+        defer { f.cleanup() }
+        // The stopped state and a preview-only controller must never take ownership.
+        #expect(!f.store.canToggleSystemProxy)
+        await f.store.toggleSystemProxy()
+        #expect(!f.store.isSystemProxyEnabled && f.proxyCommands.isEmpty)
+        try await f.startController()
+        await f.store.toggleSystemProxy()
+        #expect(!f.store.isStarted && f.proxyCommands.isEmpty)
+        try await f.startVPN()
+        #expect(f.store.canToggleSystemProxy && f.store.runtimeSnapshot.systemProxy && !f.store.runtimeSnapshot.tun)
+        #expect(!f.store.isTunEnabled && helper.startCount == 0)
+        #expect(f.proxyCommands.count == 1)
+        #expect(f.proxyCommands.first == .enable(service: "Wi-Fi", host: "127.0.0.1",
+                                                  httpPort: f.store.httpPort, socksPort: f.store.socksPort))
+
+        // Manual off lasts for this session, including internal restarts.
+        await f.store.toggleSystemProxy()
+        #expect(f.store.isStarted && !f.store.isSystemProxyEnabled)
+        await f.store.restartCore()
+        #expect(f.store.isStarted && !f.store.isSystemProxyEnabled)
+        await f.store.toggleRuntime(configPath: f.store.configPath)
+        #expect(!f.store.isStarted && !f.store.isSystemProxyEnabled)
+        try await f.startVPN()
+        #expect(f.store.isSystemProxyEnabled && !f.store.isTunEnabled && helper.startCount == 0)
+    }
+
+    @Test func manualStartHonorsTUNIndependentlyFromTheSystemProxy() async throws {
+        let helper = FakePrivilegedTUNRuntime()
+        let f = try await RuntimeLifecycleFixture.make(privilegedTUN: helper)
+        defer { f.cleanup() }
+        await f.store.toggleSystemProxy()
+        await f.store.toggleSystemProxy()
+        await f.store.setTunEnabled(true)
+        #expect(f.store.isTunEnabled && !f.store.runtimeSnapshot.tun)
+        #expect(f.proxyCommands.isEmpty && helper.startCount == 0)
+        try await f.startVPN()
+        #expect(f.store.runtimeSnapshot.tun && f.store.runtimeSnapshot.systemProxy && helper.startCount == 1)
+        await f.store.toggleSystemProxy()
+        #expect(f.store.isStarted && f.store.runtimeSnapshot.tun && !f.store.isSystemProxyEnabled)
+        await f.store.toggleSystemProxy()
+        await f.store.setTunEnabled(false)
+        #expect(f.store.isStarted && !f.store.runtimeSnapshot.tun && f.store.isSystemProxyEnabled)
+    }
+
+    @Test func ignoredHotReloadCannotCommitANewRule() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        try await f.startVPN()
+        let pid = try f.corePID()
+        f.controller.state.withLock {
+            $0.supportsHotReload = true
+            $0.ignoreNextRuleReload = true
+        }
+        await f.store.addRoutingOverride(input: "ignored.example", policy: .direct)
+        #expect(f.store.lastErrorMessage != nil && f.store.routingOverrides.isEmpty)
+        #expect(f.store.isStarted && f.store.isSystemProxyEnabled)
+        #expect(try f.corePID() == pid)
+        #expect(f.controller.state.withLock { $0.reloadConfigRequestCount } == 2)
+        let yaml = try String(contentsOf: f.repository.runtimeConfigURL, encoding: .utf8)
+        #expect(!yaml.contains("ignored.example"))
+    }
+
+    @Test func readOnlyRefreshDuringTransientFailure() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        try await f.startVPN()
+        let oldPID = try f.corePID()
+        let commands = f.proxyCommands.count
+        f.controller.state.withLock {
+            $0.versionFailuresRemaining = 1
+            $0.rejectPanelProxies = true
+        }
+        await f.store.refreshProxies()
+        #expect(f.controller.state.withLock { $0.versionFailuresRemaining } == 1)
+        f.controller.state.withLock { $0.rejectPanelProxies = false }
+        await f.store.refreshVisibleProxies()
+        #expect(f.store.telemetry.proxyError == nil)
+        let samePID = try f.corePID() == oldPID
+        #expect(samePID && f.store.isStarted && f.store.isSystemProxyEnabled)
+        #expect(f.proxyCommands.count == commands)
+    }
+
+    @Test func dashboardAfterPassiveRefresh() async throws {
+        let helper = FakePrivilegedTUNRuntime()
+        let f = try await RuntimeLifecycleFixture.make(privilegedTUN: helper)
+        defer { f.cleanup() }
+        let source = f.profileA.managedConfigURL
+        let original = try String(contentsOf: source, encoding: .utf8).replacingOccurrences(of: "enable: false", with: "enable: true")
+        try original.write(to: source, atomically: true, encoding: .utf8)
+        await f.store.setTunEnabled(true)
+        try #require(!helper.isRunning)
+        await f.store.refreshProxies()
+        let tunOn = try MihomoConfigurationInspector.inspect(url: f.repository.runtimeConfigURL).tunEnabled
+        let yaml = try String(contentsOf: f.repository.runtimeConfigURL, encoding: .utf8)
+        #expect(!tunOn && !yaml.contains("auto-route: true"))
+        #expect(!f.store.isStarted && f.store.stagedTunEnabled == true && helper.startCount == 0)
+        await f.store.setTunEnabled(false)
+        #expect(!helper.isRunning && !f.store.isTunEnabled)
+        #expect(try String(contentsOf: source, encoding: .utf8) == original)
+    }
+
+    @Test func proxyWriteNoop() async throws {
+        let old = RuntimeLifecycleFixture.previousProxy
+        let reads = Mutex(0)
+        let proxy = SystemProxyService(
+            capture: { _ in
+                reads.withLock { $0 += 1 }
+                return old
+            }, apply: { _ in })
+        let f = try await RuntimeLifecycleFixture.make(systemProxy: proxy)
+        defer { f.cleanup() }
+        f.store.networkService = "Simulated"
+        await f.store.toggleRuntime(configPath: f.store.configPath)
+        #expect(!f.store.isStarted && !f.store.isSystemProxyEnabled)
+        #expect(f.store.lastErrorMessage != nil && reads.withLock { $0 } > 1)
+    }
+
+    @Test func staleConnectionsAndErrorState() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        try await f.startVPN()
+        f.controller.state.withLock {
+            $0.activeConnectionsData = Data(
+                #"{"connections":[{"id":"c1","metadata":{"host":"a.example"},"chains":["DIRECT"],"upload":3,"download":4}],"uploadTotal":3,"downloadTotal":4}"#
+                    .utf8)
+        }
+        await f.store.refreshConnections()
+        let count = f.store.connections.count
+        f.controller.state.withLock { $0.activeConnectionsData = Data("invalid".utf8) }
+        await f.store.refreshConnections()
+        let afterBadData = f.store.lastErrorMessage != nil
+        f.controller.state.withLock { $0.rejectModeChange = true }
+        await f.store.setOutboundMode(.global)
+        let beforeTraffic = f.store.lastErrorMessage != nil
+        f.store.applyLiveTrafficResponse(Data(#"{"up":7,"down":9}"#.utf8))
+        #expect(afterBadData && beforeTraffic && f.store.lastErrorMessage != nil)
+        await f.store.shutdownRuntime()
+        #expect(count == 1 && f.store.connections.isEmpty && f.store.trafficUsageTotals == .zero)
+    }
+
+    @Test func lastModeDuringGeoLookup() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        try await f.startVPN()
+        let first = Task { await f.store.setOutboundMode(.global) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !f.store.isRefreshingNetworkIdentity && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(f.store.isRefreshingNetworkIdentity)
+        await f.store.setOutboundMode(.direct)
+        await first.value
+        let requested = f.store.selectedMode
+        await f.store.refreshRuntimeConfiguration()
+        #expect(requested == .direct && f.store.selectedMode == .direct)
+    }
+
+    @Test func hotReloadVsDiagnostics() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        f.controller.state.withLock { $0.supportsHotReload = true }
+        try await f.startVPN()
+        await f.store.runNetworkDiagnosis()
+        let diagnosis = try #require(f.store.networkDiagnosticReportDate)
+        await f.store.addRoutingOverride(input: "example.org", policy: .direct)
+        let sameDate = f.store.networkDiagnosticReportDate == diagnosis
+        let reloads = f.controller.state.withLock { $0.reloadConfigRequestCount }
+        #expect(reloads == 1 && !sameDate && f.store.isDiagnosticExplanationStale)
+    }
+
+    @Test func unconfirmedSelectionDoesNotReappearAfterRestart() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        f.controller.state.withLock {
+            $0.selectedProxy = "Alpha"
+            $0.ignoreProxySelection = true
+        }
+        try await f.startController()
+        await f.store.selectProxyRemote(groupName: "Routes", nodeName: "Beta")
+        let displayed = f.store.menuBarSelectedNodeName ?? "-"
+        let selections = try ProxySelectionRepository(rootURL: f.repository.rootURL).selections(
+            profileID: f.profileA.id)
+        let failed = f.store.lastErrorMessage != nil
+        f.controller.state.withLock { $0.ignoreProxySelection = false }
+        await f.store.restartCore()
+        #expect(failed && displayed == "Alpha" && selections["Routes"] != "Beta")
+        #expect(f.store.menuBarSelectedNodeName == "Alpha")
+    }
+
+    @Test func cancelRefreshInFlight() async throws {
+        let f = try await RuntimeLifecycleFixture.make()
+        defer { f.cleanup() }
+        try await f.startVPN()
+        let originalPID = try f.corePID()
+        let before = f.controller.state.withLock { state in
+            state.panelDelay = 0.8
+            return state.panelRequests
+        }
+        let refresh = Task { await f.store.refreshProxies() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while f.controller.state.withLock({ $0.panelRequests }) == before, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(f.controller.state.withLock { $0.panelRequests } > before)
+        refresh.cancel()
+        await refresh.value
+        #expect(f.store.isStarted && f.store.isSystemProxyEnabled && f.core.isProcessRunning)
+        await f.store.runtimeTick()
+        #expect(f.store.isStarted && f.store.lastErrorMessage == nil)
+        #expect(try f.corePID() == originalPID)
+    }
+
     @Test func failedMigrationRetriesOnTheSameNetworkWithoutAnotherPathEvent() async throws {
         let wifi = PrimaryNetworkPath(serviceID: "a", name: "Wireless", addresses: [], routers: [])
         let ethernet = PrimaryNetworkPath(serviceID: "b", name: "USB Ethernet", addresses: [], routers: [])
         let path = Mutex(wifi)
         let ethernetReads = Mutex(0)
         let previous = RuntimeLifecycleFixture.previousProxy
+        let simulated = SimulatedProxySettings(previous)
         var proxy = SystemProxyService(capture: { service in
             if service == ethernet.name {
                 let count = ethernetReads.withLock { reads in
@@ -21,8 +390,8 @@ struct RuntimeLifecycleRegressionTests {
                 }
                 if count == 1 { throw SystemProxyError.noActiveService }
             }
-            return previous
-        }, apply: { _ in })
+            return simulated.snapshot
+        }, apply: { simulated.apply($0) })
         proxy.primaryNetwork = { path.withLock { $0 } }
         proxy.nameForServiceID = { $0 == wifi.serviceID ? wifi.name : ethernet.name }
         let fixture = try await RuntimeLifecycleFixture.make(systemProxy: proxy)
@@ -35,11 +404,11 @@ struct RuntimeLifecycleRegressionTests {
         for _ in 0..<59 { await fixture.store.runtimeTick() }
         #expect(ethernetReads.withLock { $0 } == 1)
         await fixture.store.runtimeTick()
-        #expect(ethernetReads.withLock { $0 } == 2)
+        #expect(ethernetReads.withLock { $0 } == 3)
         #expect(fixture.store.systemProxyErrorMessage == nil)
         #expect(fixture.store.isSystemProxyEnabled)
         for _ in 0..<60 { await fixture.store.runtimeTick() }
-        #expect(ethernetReads.withLock { $0 } == 2)
+        #expect(ethernetReads.withLock { $0 } == 3)
         #expect(fixture.controller.state.withLock { $0.restartRequestCount } == 1)
     }
 
@@ -60,7 +429,9 @@ struct RuntimeLifecycleRegressionTests {
         let path = Mutex<PrimaryNetworkPath?>(campus)
         let proxyApplies = Mutex(0)
         let previous = RuntimeLifecycleFixture.previousProxy
-        var proxy = SystemProxyService(capture: { _ in previous }, apply: { _ in
+        let simulated = SimulatedProxySettings(previous)
+        var proxy = SystemProxyService(capture: { _ in simulated.snapshot }, apply: { command in
+            simulated.apply(command)
             proxyApplies.withLock { $0 += 1 }
         })
         proxy.primaryNetwork = { path.withLock { $0 } }
@@ -106,7 +477,8 @@ struct RuntimeLifecycleRegressionTests {
         )
         let path = Mutex<PrimaryNetworkPath?>(campus)
         let previous = RuntimeLifecycleFixture.previousProxy
-        var proxy = SystemProxyService(capture: { _ in previous }, apply: { _ in })
+        let simulated = SimulatedProxySettings(previous)
+        var proxy = SystemProxyService(capture: { _ in simulated.snapshot }, apply: { simulated.apply($0) })
         proxy.primaryNetwork = { path.withLock { $0 } }
         proxy.nameForServiceID = { _ in "Wi-Fi" }
         let fixture = try await RuntimeLifecycleFixture.make(systemProxy: proxy)
@@ -128,7 +500,8 @@ struct RuntimeLifecycleRegressionTests {
             addresses: ["172.20.10.14"], routers: ["172.20.10.1"]
         )
         let previous = RuntimeLifecycleFixture.previousProxy
-        var proxy = SystemProxyService(capture: { _ in previous }, apply: { _ in })
+        let simulated = SimulatedProxySettings(previous)
+        var proxy = SystemProxyService(capture: { _ in simulated.snapshot }, apply: { simulated.apply($0) })
         proxy.primaryNetwork = { wifi }
         proxy.nameForServiceID = { _ in "Wi-Fi" }
         let fixture = try await RuntimeLifecycleFixture.make(systemProxy: proxy)
@@ -157,7 +530,8 @@ struct RuntimeLifecycleRegressionTests {
         )
         let path = Mutex<PrimaryNetworkPath?>(campus)
         let previous = RuntimeLifecycleFixture.previousProxy
-        var proxy = SystemProxyService(capture: { _ in previous }, apply: { _ in })
+        let simulated = SimulatedProxySettings(previous)
+        var proxy = SystemProxyService(capture: { _ in simulated.snapshot }, apply: { simulated.apply($0) })
         proxy.primaryNetwork = { path.withLock { $0 } }
         proxy.nameForServiceID = { _ in "Wi-Fi" }
         let fixture = try await RuntimeLifecycleFixture.make(systemProxy: proxy)
@@ -408,7 +782,9 @@ struct RuntimeLifecycleRegressionTests {
         let fixture = try await RuntimeLifecycleFixture.make(privilegedTUN: helper)
         defer { fixture.cleanup() }
         try await fixture.store.setTUNEnabledForAutomation(true)
-        try await fixture.startController()
+        // Model an already running legacy privileged session without triggering it through a refresh.
+        helper.isRunning = true
+        fixture.store.isCoreRunning = true
         try #require(!fixture.store.isStarted)
         try #require(fixture.core.isPrivilegedRunning)
         try #require(helper.isRunning)
@@ -709,6 +1085,98 @@ struct RuntimeLifecycleRegressionTests {
         #expect(helper.startCount == 0 && fixture.proxyCommands.isEmpty)
     }
 
+    @Test func nonTUNSubscriptionUpdateHotReloadsWithoutRestartingProcess() async throws {
+        let host = "hotreload-\(UUID().uuidString.lowercased()).example.test"
+        let subURL = URL(string: "https://\(host)/sub")!
+        let updatedYAML = """
+        mixed-port: 41790
+        mode: rule
+        proxies:
+          - name: LA-HotReload
+            type: ss
+            server: 198.51.100.20
+            port: 443
+            cipher: aes-128-gcm
+            password: test
+        proxy-groups:
+          - name: Routes
+            type: select
+            proxies:
+              - LA-HotReload
+              - DIRECT
+        rules:
+          - MATCH,Routes
+        """
+        CustomSubscriptionURLProtocol.register(host: host, body: Data(updatedYAML.utf8))
+        defer { CustomSubscriptionURLProtocol.unregister(host: host) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CustomSubscriptionURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        let fixture = try await RuntimeLifecycleFixture.make(subscriptionURL: subURL)
+        defer { fixture.cleanup() }
+        fixture.controller.state.withLock { $0.supportsHotReload = true }
+        try await fixture.startVPN()
+        let previousPID = try fixture.corePID()
+        let reloadsBefore = fixture.controller.state.withLock { $0.reloadConfigRequestCount }
+
+        let updated = await fixture.store.updateManagedProfileSubscription(
+            fixture.profileA.id,
+            downloader: ManagedProfileDownloader(session: session)
+        )
+        #expect(updated)
+        #expect(fixture.store.isStarted && fixture.store.isSystemProxyEnabled)
+        #expect(try fixture.corePID() == previousPID)
+        #expect(fixture.controller.state.withLock { $0.reloadConfigRequestCount } == reloadsBefore + 1)
+        let saved = try String(contentsOf: fixture.profileA.managedConfigURL, encoding: .utf8)
+        #expect(saved.contains("LA-HotReload"))
+    }
+
+    @Test func privilegedTUNSubscriptionPreflightRejectsUnsafeConfigWithoutStoppingActiveTUN() async throws {
+        let host = "tunpreflight-\(UUID().uuidString.lowercased()).example.test"
+        let subURL = URL(string: "https://\(host)/sub")!
+        let unsafeForTUNYAML = """
+        mixed-port: 41790
+        mode: rule
+        proxy-providers:
+          local-file:
+            type: file
+            path: /etc/hosts
+        proxy-groups:
+          - name: Routes
+            type: select
+            proxies:
+              - DIRECT
+        rules:
+          - MATCH,Routes
+        """
+        CustomSubscriptionURLProtocol.register(host: host, body: Data(unsafeForTUNYAML.utf8))
+        defer { CustomSubscriptionURLProtocol.unregister(host: host) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CustomSubscriptionURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        let helper = FakePrivilegedTUNRuntime()
+        let fixture = try await RuntimeLifecycleFixture.make(subscriptionURL: subURL, privilegedTUN: helper)
+        defer { fixture.cleanup() }
+        await fixture.store.setTunEnabled(true)
+        try await fixture.startVPN()
+        #expect(fixture.core.isPrivilegedRunning)
+        let stopsBefore = helper.stopCount
+        let original = try Data(contentsOf: fixture.profileA.managedConfigURL)
+
+        let updated = await fixture.store.updateManagedProfileSubscription(
+            fixture.profileA.id,
+            downloader: ManagedProfileDownloader(session: session)
+        )
+        #expect(!updated)
+        #expect(helper.stopCount == stopsBefore)
+        #expect(fixture.store.isStarted && fixture.core.isPrivilegedRunning)
+        #expect(try Data(contentsOf: fixture.profileA.managedConfigURL) == original)
+    }
+
     @Test func switchingProfilesReplacesOnlyTheirProxySnapshotWithoutEnablingVPN() async throws {
         let fixture = try await RuntimeLifecycleFixture.make()
         defer { fixture.cleanup() }
@@ -948,10 +1416,9 @@ struct RuntimeLifecycleRegressionTests {
 
         await fixture.store.selectManagedProfile(fixture.profileB.id)
 
-        #expect(!fixture.store.isStarted)
-        #expect(!fixture.core.isProcessRunning)
-        #expect(!fixture.store.isSystemProxyEnabled)
-        #expect(fixture.store.coreStatus.failureMessage == "fixture: selected profile cannot start")
+        #expect(fixture.store.isStarted && fixture.core.isProcessRunning && fixture.store.isSystemProxyEnabled)
+        #expect(fixture.store.selectedManagedProfileID == fixture.profileA.id)
+        #expect(try fixture.repository.selectedProfileID() == fixture.profileA.id)
         #expect(fixture.store.lastErrorMessage == "fixture: selected profile cannot start")
         #expect(!fixture.store.isRuntimeTransitioning)
     }
@@ -1343,13 +1810,83 @@ struct RuntimeLifecycleRegressionTests {
         try manager.setEnabled(false)
         store.refreshLaunchAtLoginStatus()
         #expect(!store.launchAtLogin)
+
+        manager.setRequiresApproval(true)
+        store.setLaunchAtLogin(true)
+        #expect(!store.launchAtLogin)
+        #expect(store.lastErrorMessage?.contains("Login Items") == true)
+    }
+
+    @Test func hotReloadFailureAndModeRestoreFailureKeepPrivatePermissions() async throws {
+        let fixture = try await RuntimeLifecycleFixture.make()
+        defer { fixture.cleanup() }
+        try await fixture.startVPN()
+        await fixture.store.setOutboundMode(.global)
+        try #require(fixture.store.selectedMode == .global)
+
+        // 1. PUT /configs rejected (supportsHotReload == false): rollback must keep 0o600
+        fixture.controller.state.withLock { $0.supportsHotReload = false }
+        await fixture.store.addRoutingOverride(input: "example.org", policy: .direct)
+        let permsAfterFallback = (try FileManager.default.attributesOfItem(
+            atPath: fixture.repository.runtimeConfigURL.path
+        )[.posixPermissions] as? NSNumber)?.intValue
+        #expect(permsAfterFallback == 0o600)
+        #expect(fixture.controller.state.withLock { $0.unauthorizedRequestCount } == 0)
+
+        // 2. An acknowledged reload followed by a rejected mode patch must restore the live session.
+        fixture.controller.state.withLock {
+            $0.supportsHotReload = true
+            $0.rejectModeChange = true
+        }
+        await fixture.store.addRoutingOverride(input: "example.net", policy: .direct)
+        let permsAfterModeRollback = (try FileManager.default.attributesOfItem(
+            atPath: fixture.repository.runtimeConfigURL.path
+        )[.posixPermissions] as? NSNumber)?.intValue
+        #expect(fixture.store.isStarted && fixture.store.isSystemProxyEnabled)
+        #expect(fixture.store.lastErrorMessage != nil)
+        #expect(fixture.store.selectedMode == .global)
+        #expect(fixture.store.routingOverrides.map(\.domain) == ["example.org"])
+        let saved = try RoutingOverrideRepository(rootURL: fixture.repository.rootURL).overrides(profileID: fixture.profileA.id)
+        #expect(saved.map(\.domain) == ["example.org"])
+        let restoredYAML = try String(contentsOf: fixture.repository.runtimeConfigURL, encoding: .utf8)
+        #expect(!restoredYAML.contains("example.net"))
+        #expect(permsAfterModeRollback == 0o600)
+        #expect(fixture.controller.state.withLock { $0.unauthorizedRequestCount } == 0)
+    }
+
+    @Test func systemProxyErrorDoesNotBlockLatencyRefreshAndClearsWithoutSnapshot() async throws {
+        let fixture = try await RuntimeLifecycleFixture.make(captureFails: true)
+        defer { fixture.cleanup() }
+        fixture.controller.state.withLock { $0.selectedProxy = "Alpha" }
+
+        await fixture.store.toggleRuntime(configPath: fixture.store.configPath)
+        #expect(!fixture.store.isStarted)
+        #expect(fixture.store.systemProxyErrorMessage != nil)
+
+        await fixture.store.refreshProxiesAndLatency()
+        #expect(fixture.controller.state.withLock { $0.delayRequestCount } > 0)
+        #expect(fixture.controller.state.withLock { $0.unauthorizedRequestCount } == 0)
+
+        // With no pending proxy snapshot, dismissing the alert clears the stale pre-snapshot proxy error.
+        fixture.store.dismissErrorAlert()
+        #expect(fixture.store.systemProxyErrorMessage == nil)
     }
 }
 
 private final class FakeLaunchAtLoginManager: LaunchAtLoginManaging, @unchecked Sendable {
-    private let state = Mutex(false)
-    var isEnabled: Bool { state.withLock { $0 } }
-    func setEnabled(_ enabled: Bool) throws { state.withLock { $0 = enabled } }
+    private let state = Mutex((enabled: false, requiresApproval: false))
+    var isEnabled: Bool { state.withLock { $0.enabled } }
+    var requiresApproval: Bool { state.withLock { $0.requiresApproval } }
+    func setRequiresApproval(_ value: Bool) { state.withLock { $0.requiresApproval = value } }
+    func setEnabled(_ enabled: Bool) throws {
+        state.withLock {
+            if enabled && $0.requiresApproval {
+                $0.enabled = false
+            } else {
+                $0.enabled = enabled
+            }
+        }
+    }
 }
 
 @MainActor
@@ -1411,6 +1948,7 @@ private struct RuntimeLifecycleFixture {
         let fakeCurl = directory.appendingPathComponent("fake-curl")
         try """
         #!/bin/sh
+        /bin/sleep 0.05
         echo '{"success":true,"ip":"192.0.2.10","country_code":"US","country":"Fixture"}'
         """.write(to: fakeCurl, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeCurl.path)
@@ -1428,7 +1966,18 @@ private struct RuntimeLifecycleFixture {
         try repository.select(profileA.id)
         let controller = RuntimeControllerFixture(runtimeURL: repository.runtimeConfigURL)
         if let helper = privilegedTUN as? FakePrivilegedTUNRuntime {
-            helper.onRunningChange = { running in controller.state.withLock { $0.privilegedRunning = running } }
+            helper.onStart = { data in
+                let secret = (try? MihomoConfigurationInspector.inspect(
+                    yaml: String(decoding: data, as: UTF8.self)
+                ))?.secret
+                controller.state.withLock { $0.privilegedSecret = secret }
+            }
+            helper.onRunningChange = { running in
+                controller.state.withLock {
+                    $0.privilegedRunning = running
+                    if !running { $0.privilegedSecret = nil }
+                }
+            }
         }
         RuntimeLifecycleURLProtocol.fixtures.withLock { $0[identifier] = controller }
         let configuration = URLSessionConfiguration.ephemeral
@@ -1495,6 +2044,9 @@ private struct RuntimeLifecycleFixture {
                 directFetcher: DirectNetworkIdentityFetcher(executableURL: fakeCurl),
                 systemTunnelDetector: { false }
             ),
+            networkPortProbe: { _ in [] }, networkDNSProbe: { _ in [] }, networkEndpointProbe: { _ in [] },
+            announcementService: AnnouncementService(feedURLs: [], localOverridePath: nil),
+            launchAtLoginManager: FakeLaunchAtLoginManager(),
             userDefaults: defaults,
             automaticallyMonitorsRuntime: automaticallyMonitorsRuntime
         )
@@ -1592,9 +2144,13 @@ private struct RuntimeLifecycleFixture {
 
 private final class RuntimeControllerFixture: Sendable {
     struct State: Sendable {
+        var panelDelay: TimeInterval = 0
+        var panelRequests = 0
+        var rejectPanelProxies = false
         var versionFailuresRemaining = 0
         var versionFailuresAfterRestart = 0
         var versionRequestCount = 0
+        var rejectConfigRead = false
         var configsGetRequestCount = 0
         var connectionsRequestCount = 0
         var closeAllConnectionsRequestCount = 0
@@ -1602,6 +2158,7 @@ private final class RuntimeControllerFixture: Sendable {
         var activeConnectionsData: Data?
         var reloadConfigRequestCount = 0
         var supportsHotReload = false
+        var ignoreNextRuleReload = false
         var restartRequestCount = 0
         var rejectRestart = false
         var endsTrafficStream = false
@@ -1609,6 +2166,9 @@ private final class RuntimeControllerFixture: Sendable {
         var delayRequestCount = 0
         var latencyResponseDelay: TimeInterval = 0
         var privilegedRunning = false
+        var privilegedSecret: String?
+        var unauthorizedRequestCount = 0
+        var rejectModeChange = false
         var proxyCommands: [SystemProxyCommand] = []
         var tunByProcess: [String: Bool] = [:]
         var modeByProcess: [String: String] = [:]
@@ -1673,6 +2233,12 @@ private final class RuntimeControllerFixture: Sendable {
         let config = try MihomoConfigurationInspector.inspect(url: runtimeURL)
         guard request.url?.port == config.controllerPort, key != "stopped" else {
             return (503, Data(#"{"message":"Controller unavailable"}"#.utf8))
+        }
+        let expectedSecret: String? = state.withLock { $0.privilegedRunning ? $0.privilegedSecret : nil } ?? config.secret
+        if let expectedSecret, !expectedSecret.isEmpty,
+           request.value(forHTTPHeaderField: "Authorization") != "Bearer \(expectedSecret)" {
+            state.withLock { $0.unauthorizedRequestCount += 1 }
+            return (401, Data(#"{"message":"Unauthorized"}"#.utf8))
         }
         let path = request.url?.path
         if path == "/version", state.withLock({ state in
@@ -1751,7 +2317,10 @@ private final class RuntimeControllerFixture: Sendable {
                     if state.rejectTun || state.rejectTunAtPort == config.httpPort { return true }
                     if !state.ignoreTun { state.tunByProcess[key] = tun }
                 }
-                if let mode { state.modeByProcess[key] = mode }
+                if let mode {
+                    if state.rejectModeChange { return true }
+                    state.modeByProcess[key] = mode
+                }
                 return false
             }
             return rejected
@@ -1764,13 +2333,33 @@ private final class RuntimeControllerFixture: Sendable {
             state.withLock { $0.versionRequestCount += 1 }
             body = ["version": "fixture"]
         case "/configs":
+            if state.withLock({ $0.rejectConfigRead }) { return (503, Data()) }
             state.withLock { $0.configsGetRequestCount += 1 }
             body = [
                 "mode": state.withLock { $0.modeByProcess[key] } ?? config.mode.rawValue,
                 "mixed-port": config.httpPort,
                 "tun": ["enable": tunEnabled()]
             ]
+        case "/rules":
+            let yaml = try String(contentsOf: runtimeURL, encoding: .utf8)
+            let ignored = state.withLock { state in
+                defer { state.ignoreNextRuleReload = false }
+                return state.ignoreNextRuleReload
+            }
+            var rules = [[String: String]]()
+            if !ignored {
+                for line in yaml.components(separatedBy: "\n") {
+                    guard let range = line.range(of: "DOMAIN-SUFFIX,") else { continue }
+                    let parts = line[range.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " '\"")).split(separator: ",")
+                    if parts.count == 2 {
+                        rules.append(["type": "DomainSuffix", "payload": String(parts[0]), "proxy": String(parts[1])])
+                    }
+                }
+            }
+            rules.append(["type": "Match", "payload": "", "proxy": "DIRECT"])
+            body = ["rules": rules]
         case "/proxies":
+            if state.withLock({ $0.rejectPanelProxies }) { return (503, Data()) }
             if state.withLock({ $0.usesProfileProxySnapshots }) {
                 let profile = config.mode == .direct ? "B" : "A"
                 body = ["proxies": [
@@ -1816,6 +2405,10 @@ private final class RuntimeLifecycleURLProtocol: URLProtocol, @unchecked Sendabl
             let delay = fixture.state.withLock { state in
                 if url.path == "/traffic", state.trafficRequestTimes.count < 2 {
                     state.trafficRequestTimes.append(.now)
+                }
+                if state.panelDelay > 0, ["/version", "/proxies"].contains(url.path) {
+                    state.panelRequests += 1
+                    return state.panelDelay
                 }
                 if url.path.hasSuffix("/delay") {
                     state.delayRequestCount += 1

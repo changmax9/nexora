@@ -16,7 +16,7 @@ MACOS_SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 APP_NAME="Nexora"
 BUNDLE_ID="com.maxchang.Nexora"
 MIN_SYSTEM_VERSION="15.0"
-APP_VERSION="${APP_VERSION:-1.2.2}"
+APP_VERSION="${APP_VERSION:-1.3.0}"
 if [[ ! "$APP_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   echo "error: APP_VERSION must have the form 1.2.3" >&2
   exit 2
@@ -42,7 +42,7 @@ case "$SPARKLE_ENABLE_AUTOMATIC_CHECKS" in
 esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIST_DIR="$ROOT_DIR/dist"
+DIST_DIR="${NEXORA_DIST_DIR:-$ROOT_DIR/dist}"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
@@ -67,6 +67,12 @@ if [[ "$MODE" != "--stage" && "$MODE" != "stage" ]] && pgrep -x "$APP_NAME" >/de
   pkill -x "$APP_NAME" >/dev/null 2>&1 || true
 fi
 
+if [[ "${NEXORA_RECORD_BUILD:-0}" == 1 ]]; then
+  BUILD_STAMP="$(mktemp)"
+  trap 'rm -f "$BUILD_STAMP"' EXIT
+  python3 "$ROOT_DIR/script/verify_bundle.py" --stamp "$BUILD_STAMP"
+fi
+
 SWIFT_BUILD_ARGS=(--build-system "$SWIFT_BUILD_SYSTEM" --sdk "$MACOS_SDK_PATH" -c "$BUILD_CONFIGURATION")
 swift build "${SWIFT_BUILD_ARGS[@]}"
 BUILD_BINARY="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)/$APP_NAME"
@@ -77,6 +83,10 @@ mkdir -p "$APP_RESOURCES"
 mkdir -p "$APP_FRAMEWORKS"
 mkdir -p "$APP_CONTENTS/Library/LaunchDaemons"
 cp "$BUILD_BINARY" "$APP_BINARY"
+if [[ "${NEXORA_RECORD_BUILD:-0}" == 1 ]]; then
+  cp "$BUILD_STAMP" "$APP_RESOURCES/NexoraBuild.json"
+  chmod 644 "$APP_RESOURCES/NexoraBuild.json"
+fi
 if [[ -d "$ROOT_DIR/Sources/ClashGlass/Resources" ]]; then
   cp -R "$ROOT_DIR/Sources/ClashGlass/Resources/." "$APP_RESOURCES/"
 fi
@@ -153,6 +163,10 @@ cat >"$INFO_PLIST" <<PLIST
   <string>$MIN_SYSTEM_VERSION</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSLocationUsageDescription</key>
+  <string>Nexora reads the current Wi-Fi network name (SSID) locally to apply your Wi-Fi outbound mode rules. Location data never leaves your Mac.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>Nexora reads the current Wi-Fi network name (SSID) locally to apply your Wi-Fi outbound mode rules. Location data never leaves your Mac.</string>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
   <key>SUFeedURL</key>
@@ -162,8 +176,12 @@ cat >"$INFO_PLIST" <<PLIST
   <key>SUEnableAutomaticChecks</key>
   <$SPARKLE_ENABLE_AUTOMATIC_CHECKS/>
   <key>SUAllowsAutomaticUpdates</key>
-  <false/>
+  <true/>
+  <key>SUAutomaticallyUpdate</key>
+  <$SPARKLE_ENABLE_AUTOMATIC_CHECKS/>
   <key>SUScheduledCheckInterval</key>
+  <integer>3600</integer>
+  <key>SUScheduledImpatientCheckInterval</key>
   <integer>86400</integer>
 </dict>
 </plist>

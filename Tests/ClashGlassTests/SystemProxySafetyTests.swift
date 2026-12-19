@@ -172,7 +172,7 @@ import Testing
     fixture.store.networkService = "Renamed Wi-Fi"
     await fixture.store.applySystemProxy(enabled: false)
 
-    #expect(fixture.recorder.captureRequests.withLock { $0 } == Array(repeating: "Fixture Ethernet", count: 3))
+    #expect(fixture.recorder.captureRequests.withLock { $0 } == Array(repeating: "Fixture Ethernet", count: 4))
     #expect(fixture.recorder.commands.withLock { $0 } == [
         .enable(service: "Fixture Ethernet", host: "127.0.0.1", httpPort: 7890, socksPort: 7891),
         .restore(service: "Fixture Ethernet", snapshot: SystemProxySafetyFixture.snapshot),
@@ -253,7 +253,7 @@ import Testing
     fixture.store.networkService = "Renamed Wi-Fi"
     await fixture.store.applySystemProxy(enabled: false)
 
-    #expect(fixture.recorder.captureRequests.withLock { $0 } == Array(repeating: "Fixture Ethernet", count: 4))
+    #expect(fixture.recorder.captureRequests.withLock { $0 } == Array(repeating: "Fixture Ethernet", count: 5))
     #expect(fixture.recorder.commands.withLock { $0 } == [
         .enable(service: "Fixture Ethernet", host: "127.0.0.1", httpPort: 7890, socksPort: 7891),
         .restore(service: "Fixture Ethernet", snapshot: SystemProxySafetyFixture.snapshot),
@@ -276,10 +276,12 @@ import Testing
         .capture("Fixture Ethernet"),
         .apply(.enable(service: "Fixture Ethernet", host: "127.0.0.1", httpPort: 7890, socksPort: 7891)),
         .capture("Fixture Ethernet"),
+        .capture("Fixture Ethernet"),
         .apply(.restore(service: "Fixture Ethernet", snapshot: SystemProxySafetyFixture.snapshot)),
         .capture("Fixture Ethernet"),
         .capture("Fixture Wi-Fi"),
         .apply(.enable(service: "Fixture Wi-Fi", host: "127.0.0.1", httpPort: 7890, socksPort: 7891)),
+        .capture("Fixture Wi-Fi"),
     ])
     #expect(fixture.store.isSystemProxyEnabled)
     #expect(fixture.store.systemProxyErrorMessage == nil)
@@ -300,6 +302,7 @@ import Testing
     #expect(fixture.recorder.events.withLock { $0 } == [
         .capture("Fixture Ethernet"),
         .apply(.enable(service: "Fixture Ethernet", host: "127.0.0.1", httpPort: 7890, socksPort: 7891)),
+        .capture("Fixture Ethernet"),
         .capture("Fixture Ethernet"),
         .apply(.restore(service: "Fixture Ethernet", snapshot: SystemProxySafetyFixture.snapshot)),
     ])
@@ -360,7 +363,7 @@ private final class SystemProxySafetyFixture {
         defaults = try #require(UserDefaults(suiteName: identifier))
         let recorder = recorder
         recorder.restoreFailuresRemaining.withLock { $0 = restoreFailuresRemaining }
-        let restored = Mutex(false)
+        let current = SimulatedProxySettings(capturedSnapshot)
         store = AppStore(
             coreService: MihomoCoreService(coreBinaryURL: nil, privilegedTUN: nil),
             systemProxyService: SystemProxyService(
@@ -368,7 +371,7 @@ private final class SystemProxySafetyFixture {
                     recorder.captureRequests.withLock { $0.append(service) }
                     recorder.events.withLock { $0.append(.capture(service)) }
                     if captureFails { throw ProxySafetyFailure.capture }
-                    return restored.withLock { $0 } ? (restoredSnapshot ?? capturedSnapshot) : capturedSnapshot
+                    return current.snapshot
                 },
                 apply: { command in
                     recorder.commands.withLock { $0.append(command) }
@@ -382,7 +385,7 @@ private final class SystemProxySafetyFixture {
                        }) {
                         throw ProxySafetyFailure.restore
                     }
-                    if command.continuesAfterFailure { restored.withLock { $0 = true } }
+                    current.apply(command, restored: restoredSnapshot)
                 }
             ),
             profileRepository: ManagedProfileRepository(rootURL: directory.appendingPathComponent("Profiles")),

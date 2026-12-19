@@ -4,6 +4,7 @@ struct RoutingView: View {
     @Bindable var store: AppStore
     @State private var query = ""
     @State private var input = ""
+    @FocusState private var isInputFocused: Bool
     @State private var policy: RoutingPolicy = .vpn
     @State private var selectedProxyName: String?
     @State private var isSaving = false
@@ -45,7 +46,7 @@ struct RoutingView: View {
 
     private var ruleModeNoticeCard: some View {
         let accent = store.accent.color(for: colorScheme)
-        return GlassCard(radius: 14, padding: 12, selectionTint: accent.opacity(0.65)) {
+        return GlassCard(radius: 14, padding: 12, selectionTint: accent.opacity(0.65), interactive: false) {
             HStack(spacing: 12) {
                 Image(systemName: "info.circle.fill")
                     .font(.system(size: 16, weight: .bold))
@@ -72,7 +73,7 @@ struct RoutingView: View {
 
     private func editorCard(targets: [RoutingProxyTarget]) -> some View {
         let palette = GlassPalette(colorScheme: colorScheme)
-        return GlassCard(radius: 16, padding: 16) {
+        return GlassCard(radius: 16, padding: 16, interactive: false) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -158,18 +159,12 @@ struct RoutingView: View {
             TextField("https://example.com/path or example.com", text: $input)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .focused($isInputFocused)
                 .onSubmit(addRule)
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
-        .background(
-            palette.selectionTrack,
-            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(palette.selectionStroke.opacity(0.48), lineWidth: 0.8)
-        }
+        .modifier(LiquidFieldSurface(radius: 11, focused: isInputFocused))
     }
 
     private var routingPolicyPicker: some View {
@@ -214,8 +209,8 @@ struct RoutingView: View {
     private func rulesCard(targets: [RoutingProxyTarget]) -> some View {
         let availableNames = Set(targets.map(\.name))
         let accent = store.accent.color(for: colorScheme)
-        return GlassCard(radius: 16, padding: 0) {
-            VStack(spacing: 0) {
+        return GlassCard(radius: 16, padding: 0, interactive: false) {
+            LazyVStack(spacing: 0) {
                 ForEach(filteredOverrides) { routingOverride in
                     let isMissingNode = routingOverride.policy == .customNode
                         && !availableNames.isEmpty
@@ -240,8 +235,11 @@ struct RoutingView: View {
                             }
                         },
                         delete: {
+                            guard !isSaving else { return }
+                            isSaving = true
                             Task {
                                 await store.removeRoutingOverride(domain: routingOverride.domain)
+                                isSaving = false
                             }
                         }
                     )
@@ -297,13 +295,15 @@ private struct RoutingGlassSelector: View {
     let selectedProxyName: String?
     var width: CGFloat = 190
     var height: CGFloat = 36
+    var usesGlassSurface = true
     let onSelect: (RoutingPolicy, String?) -> Void
 
     @Environment(\.clashGlassReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isPresented = false
 
     var body: some View {
-        Button { isPresented.toggle() } label: {
+        let trigger = Button { isPresented.toggle() } label: {
             HStack(spacing: 10) {
                 Text(displayText)
                     .foregroundStyle(isPlaceholder ? .secondary : .primary)
@@ -319,7 +319,24 @@ private struct RoutingGlassSelector: View {
             .frame(width: width, height: height)
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(LiquidGlassButtonStyle(radius: 12))
+
+        Group {
+            if usesGlassSurface {
+                trigger.buttonStyle(LiquidGlassButtonStyle(radius: 12))
+            } else {
+                trigger
+                    .buttonStyle(LiquidRowStyle(radius: 10))
+                    .background {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(GlassPalette(colorScheme: colorScheme).cardFill)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(GlassPalette(colorScheme: colorScheme).cardStroke.opacity(0.75), lineWidth: 0.75)
+                            }
+                            .allowsHitTesting(false)
+                    }
+            }
+        }
         .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8), value: isPresented)
         .accessibilityLabel(title)
         .accessibilityValue(isPlaceholder ? "" : displayText)
@@ -398,16 +415,15 @@ private struct RoutingGlassList: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 12)
             } else if !matches.isEmpty {
-                ViewThatFits(in: .vertical) {
+                if matches.count <= 8 {
                     targetRows(matches)
+                } else {
                     ScrollView(.vertical) {
                         targetRows(matches)
                     }
                     .scrollIndicators(.automatic)
                     .frame(height: 280)
                 }
-                .frame(maxHeight: 280, alignment: .top)
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(8)
@@ -418,7 +434,7 @@ private struct RoutingGlassList: View {
     private func targetRows(_ matches: [RoutingProxyTarget]) -> some View {
         let nodes = matches.filter { !$0.isGroup }
         let groups = matches.filter(\.isGroup)
-        return VStack(alignment: .leading, spacing: 2) {
+        return LazyVStack(alignment: .leading, spacing: 2) {
             if !nodes.isEmpty { sectionHeader(language.text(.routingNodesSection)) }
             ForEach(nodes) { target in
                 RoutingGlassRow(
@@ -458,8 +474,6 @@ private struct RoutingGlassRow: View {
     let title: String
     let selected: Bool
     let action: () -> Void
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
@@ -476,17 +490,9 @@ private struct RoutingGlassRow: View {
             .foregroundStyle(selected ? Color.accentColor : .primary)
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .background {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(isHovering ? 0.07 : 0))
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidRowStyle(selected: selected))
         .help(title)
-        .onHover { isHovering = $0 }
-        .scaleEffect(isHovering && !reduceMotion ? 1.015 : 1)
-        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.82), value: isHovering)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -537,7 +543,8 @@ private struct RoutingOverrideRow: View {
                 selectedPolicy: routingOverride.policy,
                 selectedProxyName: routingOverride.proxyName,
                 width: 190,
-                height: 32
+                height: 32,
+                usesGlassSurface: false
             ) { newPolicy, newProxyName in
                 if newPolicy != routingOverride.policy || newProxyName != routingOverride.proxyName {
                     updateTarget(newPolicy, newProxyName)
@@ -545,13 +552,16 @@ private struct RoutingOverrideRow: View {
             }
             .disabled(isUpdating)
 
-            LiquidIconButton(
-                title: language.text(.deleteRule),
-                symbol: "trash",
-                tint: palette.secondaryText.opacity(0.14),
-                size: 28,
-                action: delete
-            )
+            Button(action: delete) {
+                Image(systemName: "trash")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidRowStyle(radius: 8))
+            .help(language.text(.deleteRule))
+            .accessibilityLabel(language.text(.deleteRule))
             .disabled(isUpdating)
         }
         .padding(.horizontal, 16)

@@ -47,6 +47,8 @@ public struct WebsiteComparisonService: Sendable {
             return combined
         } catch is CancellationError {
             return .init(route: route, failure: .cancelled)
+        } catch BoundedProcess.Failure.timedOut {
+            return .init(route: route, failure: .timeout)
         } catch {
             return .init(route: route, failure: .request)
         }
@@ -64,12 +66,17 @@ public struct WebsiteComparisonService: Sendable {
             }
         }
         defer { observer?.cancel() }
-        let output = try await WebsiteProbeProcess().run(
-            executable: executableURL, arguments: Self.arguments(url: url, proxy: proxy, head: head, timeout: timeout)
+        // curl's stderr may contain the submitted URL; keep includeErrors false so it is discarded.
+        let output = try await BoundedProcess.run(
+            executable: executableURL,
+            arguments: Self.arguments(url: url, proxy: proxy, head: head, timeout: timeout),
+            timeout: .seconds(timeout + 2),
+            limit: 65_536,
+            includeErrors: false
         )
         observer?.cancel()
         let metrics = try? JSONDecoder().decode(Metrics.self, from: output.data)
-        var result = Self.result(metrics: metrics, exitCode: output.exitCode, route: route)
+        var result = Self.result(metrics: metrics, exitCode: output.status, route: route)
         if let observer, let routeSource, let socket = metrics?.socket {
             let observed = await observer.value
             result.routeEvidence = observed[socket]
@@ -137,54 +144,5 @@ public struct WebsiteComparisonService: Sendable {
                      latencyMilliseconds: Int(min(86_400, max(0, metrics.total)) * 1000),
                      dnsMilliseconds: route == .direct ? Int(min(86_400, max(0, metrics.dns)) * 1000) : nil,
                      failure: failure)
-    }
-}
-
-/// Cancellation terminates only this probe process, never the running core.
-private final class WebsiteProbeProcess: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
-
-    struct Output: Sendable { let data: Data; let exitCode: Int32 }
-
-    func run(executable: URL, arguments: [String]) async throws -> Output {
-        try await withTaskCancellationHandler {
-            try await Task.detached(priority: .utility) { [self] in
-                let process = Process()
-                let output = Pipe()
-                // curl's stderr may contain the submitted URL; do not retain or log it.
-                process.executableURL = executable
-                process.arguments = arguments
-                process.standardOutput = output
-                process.standardError = FileHandle.nullDevice
-                try lock.withLock {
-                    guard !cancelled else { throw CancellationError() }
-                    self.process = process
-                    try process.run()
-                }
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                try lock.withLock {
-                    self.process = nil
-                    if cancelled { throw CancellationError() }
-                }
-                return Output(data: data, exitCode: process.terminationStatus)
-            }.value
-        } onCancel: {
-            self.cancel()
-        }
-    }
-
-    private func cancel() {
-        let running = lock.withLock {
-            cancelled = true
-            return process
-        }
-        guard let running, running.isRunning else { return }
-        running.terminate()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) {
-            if running.isRunning { Darwin.kill(running.processIdentifier, SIGKILL) }
-        }
     }
 }

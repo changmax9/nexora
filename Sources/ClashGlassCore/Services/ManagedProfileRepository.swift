@@ -155,9 +155,15 @@ public struct ManagedProfileRepository: Sendable {
         do {
             try PrivateFileStorage.writePrivateData(data, to: profile.managedConfigURL)
         } catch {
-            if metadataChanged { try saveRegistry(original) }
+            if metadataChanged {
+                _ = try? saveRegistry(original)
+            }
             throw error
         }
+    }
+
+    func registeredProfiles() throws -> [ManagedProfile] {
+        try loadRegistry().profiles
     }
 
     public func loadProfiles() throws -> [ManagedProfile] {

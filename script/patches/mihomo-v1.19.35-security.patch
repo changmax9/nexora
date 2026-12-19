@@ -12,7 +12,7 @@ index d581e80..e263b19 100644
  
  	if option.SNI == "" {
 diff --git a/go.mod b/go.mod
-index 748fd5e..7e72b39 100644
+index 7784e96..193f4a9 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -1,6 +1,6 @@
@@ -26,7 +26,7 @@ index 748fd5e..7e72b39 100644
 @@ -8,7 +8,7 @@ require (
  	github.com/dlclark/regexp2 v1.12.0
  	github.com/easytier/easytier/easytier-go v0.0.0-20261111015056-2abb1676b475
- 	github.com/enfein/mieru/v3 v3.39.0
+ 	github.com/enfein/mieru/v3 v3.40.0
 -	github.com/gobwas/ws v1.4.0
 +	github.com/gobwas/ws v1.5.0
  	github.com/gofrs/uuid/v5 v5.4.0
@@ -81,7 +81,7 @@ index 748fd5e..7e72b39 100644
  
  // for https://github.com/golang/protobuf/issues/1704
 diff --git a/go.sum b/go.sum
-index f1b11ab..d59f44b 100644
+index 7c3b2fb..69ed493 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -9,6 +9,8 @@ github.com/akutz/memconn v0.1.0 h1:NawI0TORU4hcOMsMr11g7vwlCdkYeLKXBcxWu2W/P8A=

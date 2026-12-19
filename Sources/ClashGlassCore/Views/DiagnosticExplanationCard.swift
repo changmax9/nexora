@@ -12,7 +12,7 @@ struct DiagnosticExplanationCard: View {
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
 
-        GlassCard(radius: 16, padding: 0) {
+        GlassCard(radius: 16, padding: 0, interactive: false) {
             VStack(alignment: .leading, spacing: 16) {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .center, spacing: 12) {

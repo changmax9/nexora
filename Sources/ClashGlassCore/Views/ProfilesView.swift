@@ -7,6 +7,8 @@ struct ProfilesView: View {
     @State private var renameProfileID: ManagedProfile.ID?
     @State private var renameDraft = ""
     @State private var showsProfileRename = false
+    @State private var dropTargeted = false
+    @Environment(\.clashGlassReduceMotion) private var reduceMotion
     @State private var profilePendingDeletion: ManagedProfile?
     @Environment(\.colorScheme) private var colorScheme
 
@@ -23,7 +25,12 @@ struct ProfilesView: View {
                 ) {
                     Task { await store.updateAllManagedProfileSubscriptions() }
                 },
-                .init(id: "validateAll", title: store.text(.validateAll), symbol: "checkmark.shield") {
+                .init(
+                    id: "validateAll",
+                    title: store.text(.validateAll),
+                    symbol: store.isValidatingProfiles ? "hourglass" : "checkmark.shield",
+                    isDisabled: store.isValidatingProfiles || store.managedProfiles.isEmpty
+                ) {
                     Task { await store.validateAllManagedProfiles() }
                 },
                 .init(id: "openManagedFolder", title: store.text(.openManagedFolder), symbol: "folder") {
@@ -33,7 +40,7 @@ struct ProfilesView: View {
             toolbarTrailing: AnyView(ProfileImportButton(store: store))
         ) {
             if store.managedProfiles.isEmpty {
-                GlassCard(radius: 16, padding: 26) {
+                GlassCard(radius: 16, padding: 26, interactive: false) {
                     VStack(spacing: 14) {
                         Image(systemName: "doc.badge.plus")
                             .font(.system(size: 30, weight: .bold))
@@ -106,11 +113,25 @@ struct ProfilesView: View {
             let yamlURLs = urls.filter {
                 $0.isFileURL && ["yaml", "yml"].contains($0.pathExtension.lowercased())
             }
-            for url in yamlURLs {
-                Task { await store.importManagedProfile(from: url) }
+            guard !yamlURLs.isEmpty else { return false }
+            Task {
+                for url in yamlURLs {
+                    await store.importManagedProfile(from: url)
+                }
             }
-            return !yamlURLs.isEmpty
+            return true
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                Label(store.text(.importConfiguration), systemImage: "square.and.arrow.down")
+                    .font(.headline)
+                    .padding(14)
+                    .modifier(LiquidControlSurface(radius: 14, tint: Color.accentColor.opacity(0.32), highlighted: true))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: dropTargeted)
         .alert(store.text(.renameProfile), isPresented: $showsProfileRename) {
             TextField(store.text(.profileName), text: $renameDraft)
             Button(store.text(.cancel), role: .cancel) {
@@ -198,51 +219,52 @@ private struct ManagedProfileCard: View {
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
         Button(action: select) {
-            GlassCard(radius: 16, padding: 16, selectionTint: isSelected ? palette.rose : nil) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Image(systemName: isRunning ? "bolt.circle.fill" : isSelected ? "checkmark.seal.fill" : "doc.text.fill")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(isRunning ? palette.green : isSelected ? palette.rose : palette.secondaryText)
-                        Spacer()
-                        StatusChip(
-                            text: isRunning
-                                ? language.text(.running)
-                                : isSelected
-                                    ? language.text(.current)
-                                    : language.text(.managed),
-                            symbol: nil,
-                            tint: isRunning ? palette.green : isSelected ? palette.rose : nil
-                        )
-                    }
-                    .allowsHitTesting(false)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(profile.name)
-                            .font(.system(size: 16, weight: .bold, design: .rounded))
-                            .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
-                        Text(language.text(.managedYAML))
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .foregroundStyle(palette.secondaryText)
-                        ProfileValidationLine(
-                            state: validationState,
-                            language: language,
-                            palette: palette
-                        )
-                        Text(profile.importedAt, style: .relative)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(palette.tertiaryText)
-                    }
-                    .allowsHitTesting(false)
-
-                    trafficFooter(palette: palette)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Image(systemName: isRunning ? "bolt.circle.fill" : isSelected ? "checkmark.seal.fill" : "doc.text.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(isRunning ? palette.green : isSelected ? palette.rose : palette.secondaryText)
+                    Spacer()
+                    StatusChip(
+                        text: isRunning
+                            ? language.text(.running)
+                            : isSelected
+                                ? language.text(.current)
+                                : language.text(.managed),
+                        symbol: nil,
+                        tint: isRunning ? palette.green : isSelected ? palette.rose : nil
+                    )
                 }
-                .frame(maxWidth: .infinity, minHeight: 198, alignment: .leading)
+                .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(profile.name)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                    Text(language.text(.managedYAML))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(palette.secondaryText)
+                    ProfileValidationLine(
+                        state: validationState,
+                        language: language,
+                        palette: palette
+                    )
+                    Text(profile.importedAt, style: .relative)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(palette.tertiaryText)
+                }
+                .allowsHitTesting(false)
+
+                trafficFooter(palette: palette)
             }
+            .frame(maxWidth: .infinity, minHeight: 198, alignment: .leading)
+            .padding(16)
         }
-        .buttonStyle(.plain)
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .buttonStyle(LiquidGlassButtonStyle(
+            radius: 16, tint: isSelected ? palette.rose.opacity(0.25) : nil,
+            hoverScale: 1.004, pressedScale: 0.992
+        ))
         .accessibilityLabel("\(language.text(.use)) \(profile.name)")
         .accessibilityValue(selectionAccessibilityValue)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -359,27 +381,29 @@ private struct ManagedProfileCard: View {
     }
 
     private func secondaryActionButtons(palette: GlassPalette) -> some View {
-        HStack(spacing: ProfileCardActionLayoutMetrics.spacing) {
-            if let updateSubscription {
+        LiquidControlGroup {
+            HStack(spacing: ProfileCardActionLayoutMetrics.spacing) {
+                if let updateSubscription {
+                    LiquidIconButton(
+                        title: language.text(.updateSubscription),
+                        symbol: "arrow.triangle.2.circlepath",
+                        size: 28,
+                        action: updateSubscription
+                    )
+                    .disabled(isUpdatingSubscription)
+                    .opacity(isUpdatingSubscription ? 0.55 : 1)
+                }
+                LiquidIconButton(title: language.text(.validate), symbol: "checkmark.shield", size: 28, action: validate)
+                LiquidIconButton(title: language.text(.revealInFinder), symbol: "folder", size: 28, action: reveal)
+                LiquidIconButton(title: language.text(.rename), symbol: "pencil", size: 28, action: rename)
                 LiquidIconButton(
-                    title: language.text(.updateSubscription),
-                    symbol: "arrow.triangle.2.circlepath",
+                    title: language.text(.delete),
+                    symbol: "trash",
+                    tint: palette.secondaryText.opacity(0.14),
                     size: 28,
-                    action: updateSubscription
+                    action: delete
                 )
-                .disabled(isUpdatingSubscription)
-                .opacity(isUpdatingSubscription ? 0.55 : 1)
             }
-            LiquidIconButton(title: language.text(.validate), symbol: "checkmark.shield", size: 28, action: validate)
-            LiquidIconButton(title: language.text(.revealInFinder), symbol: "folder", size: 28, action: reveal)
-            LiquidIconButton(title: language.text(.rename), symbol: "pencil", size: 28, action: rename)
-            LiquidIconButton(
-                title: language.text(.delete),
-                symbol: "trash",
-                tint: palette.secondaryText.opacity(0.14),
-                size: 28,
-                action: delete
-            )
         }
         .fixedSize(horizontal: true, vertical: false)
     }

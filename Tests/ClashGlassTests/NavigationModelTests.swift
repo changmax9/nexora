@@ -769,3 +769,22 @@ import Testing
     #expect(enUpdate.contains("1.0.1") && enUpdate.contains("1.0.2"))
     #expect(enLatest.contains("1.0.1"))
 }
+
+@Test func switchLensStretchesInTransitWithoutLeavingItsTrack() {
+    for track in [CGSize(width: 52, height: 30), CGSize(width: 46, height: 27)] {
+        let left = SwitchLensGeometry(track: track, progress: 0, pressure: 0)
+        let right = SwitchLensGeometry(track: track, progress: 1, pressure: 0)
+        let middle = SwitchLensGeometry(track: track, progress: 0.5, pressure: 0)
+        #expect(left.width == left.height && right.width == left.width)
+        #expect(left.offset == 3 && right.offset + right.width == track.width - 3)
+        #expect(middle.width > left.width && middle.height < left.height)
+        #expect(abs(middle.offset + middle.width / 2 - track.width / 2) < 0.001)
+        for position in stride(from: -0.1, through: 1.1, by: 0.01) {
+            for pressure in [0.0, 0.28, 1.0, 1.1] {
+                let lens = SwitchLensGeometry(track: track, progress: position, pressure: pressure)
+                #expect(lens.offset >= 3 && lens.offset + lens.width <= track.width - 2.999)
+                #expect(lens.height < track.height)
+            }
+        }
+    }
+}

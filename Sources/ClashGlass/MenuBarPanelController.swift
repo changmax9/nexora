@@ -1,226 +1,265 @@
 import AppKit
 import ClashGlassCore
 import Observation
-import QuartzCore
-import SwiftUI
 
 @MainActor
-final class MenuBarPanelController: NSObject {
+final class MenuBarPanelController: NSObject, NSMenuDelegate {
     private let store: AppStore
-    private let systemAppearanceMonitor: SystemAppearanceMonitor
+    private let onOpenMainWindow: @MainActor () -> Void
     private let statusItem: NSStatusItem
-    private let panel: MenuBarPanelWindow
-    private var localMouseMonitor: Any?
-    private var globalMouseMonitor: Any?
-    private var panelRefreshTask: Task<Void, Never>?
-    private var fadeGeneration = 0
-    private var isPresented = false
-
-    private var reducesMotion: Bool {
-        AppMotionPolicy.reducesMotion(
-            systemPreference: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-            appPreference: store.reduceMotion
-        )
-    }
+    private let menu: NSMenu
+    private nonisolated(unsafe) var menuRefreshTask: Task<Void, Never>?
+    private var lastIconState: MenuBarStatusIconState?
+    private var lastTooltip: String?
 
     init(
         store: AppStore,
-        systemAppearanceMonitor: SystemAppearanceMonitor
+        onOpenMainWindow: @escaping @MainActor () -> Void
     ) {
         self.store = store
-        self.systemAppearanceMonitor = systemAppearanceMonitor
+        self.onOpenMainWindow = onOpenMainWindow
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-
-        let rootView = MenuBarPanelRootView(
-            store: store,
-            systemAppearanceMonitor: systemAppearanceMonitor
-        )
-        let hostingView = NSHostingView(rootView: rootView)
-        hostingView.frame.size = hostingView.fittingSize
-        hostingView.wantsLayer = true
-        hostingView.layer?.cornerRadius = 22
-        hostingView.layer?.cornerCurve = .continuous
-        hostingView.layer?.masksToBounds = true
-
-        panel = MenuBarPanelWindow(
-            contentRect: NSRect(origin: .zero, size: hostingView.fittingSize),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
+        menu = NSMenu()
 
         super.init()
 
-        panel.contentView = hostingView
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.isFloatingPanel = true
-        panel.level = .popUpMenu
-        panel.animationBehavior = .none
-        panel.collectionBehavior = [.transient, .canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.alphaValue = 0
-        panel.onCancel = { [weak self] in self?.hide() }
+        menu.autoenablesItems = false
+        menu.delegate = self
+        statusItem.menu = menu
 
         if let button = statusItem.button {
-            button.target = self
-            button.action = #selector(togglePanel)
             button.toolTip = "Nexora"
         }
 
         updateStatusIcon()
         observeStore()
-        installDismissMonitors()
+    }
+
+    deinit {
+        menuRefreshTask?.cancel()
     }
 
     @objc
     func togglePanel() {
-        if isPresented {
-            hide()
-        } else {
-            show()
+        statusItem.button?.performClick(nil)
+    }
+
+    func dismissImmediately() {
+        menuRefreshTask?.cancel()
+        menuRefreshTask = nil
+        menu.cancelTracking()
+    }
+
+    // MARK: - NSMenuDelegate
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === self.menu else { return }
+        rebuildMenu(menu)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu === self.menu else { return }
+        guard store.isCoreRunning, !store.isRuntimeTransitioning else { return }
+        menuRefreshTask?.cancel()
+        menuRefreshTask = Task { [weak self] in
+            guard let self else { return }
+            await self.store.refreshVisibleProxies()
         }
     }
 
-    private func show() {
-        guard let button = statusItem.button,
-              let buttonWindow = button.window else {
-            return
-        }
-
-        fadeGeneration += 1
-        isPresented = true
-        let generation = fadeGeneration
-        let statusFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        positionPanel(below: statusFrame)
-
-        panel.alphaValue = 0
-        // Keep the current full-screen Space active while allowing panel keyboard input.
-        panel.orderFrontRegardless()
-        panel.makeKey()
-        // Opening the panel should not begin editing the first text field.
-        // Reset this on every presentation, including after a previous search.
-        panel.makeFirstResponder(panel)
-        refreshPanelSnapshot()
-
-        if reducesMotion {
-            panel.alphaValue = 1
-            return
-        }
-
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = MenuBarPanelMotion.fadeInDuration
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().alphaValue = 1
-        } completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self, generation == self.fadeGeneration else {
-                    return
-                }
-                self.panel.alphaValue = 1
-            }
-        }
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === self.menu else { return }
+        menuRefreshTask?.cancel()
+        menuRefreshTask = nil
     }
 
-    private func refreshPanelSnapshot() {
-        panelRefreshTask?.cancel()
-        panelRefreshTask = Task { [weak self] in
-            guard let self else {
-                return
-            }
-            await self.store.refreshProxies()
-            guard !Task.isCancelled else {
-                return
-            }
-            await self.store.refreshNetworkIdentityIfNeeded()
-        }
-    }
+    // MARK: - Native Menu Construction
 
-    private func hide() {
-        guard isPresented else {
-            return
-        }
-        isPresented = false
-        panel.makeFirstResponder(panel)
-        panelRefreshTask?.cancel()
-        fadeGeneration += 1
-        let generation = fadeGeneration
+    private func rebuildMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let model = MenuBarNativeMenuModel.build(store: store)
 
-        if reducesMotion {
-            panel.orderOut(nil)
-            panel.alphaValue = 0
-            return
-        }
+        let statusItemEntry = NSMenuItem(title: model.statusTitle, action: nil, keyEquivalent: "")
+        statusItemEntry.isEnabled = false
+        statusItemEntry.subtitle = model.profileSubtitle
+        menu.addItem(statusItemEntry)
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = MenuBarPanelMotion.fadeOutDuration
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self, generation == self.fadeGeneration else {
-                    return
-                }
-                self.panel.orderOut(nil)
-                self.panel.alphaValue = 0
-            }
-        }
-    }
-
-    private func positionPanel(below statusFrame: NSRect) {
-        let panelSize = panel.frame.size
-        let screen = NSScreen.screens.first(where: { $0.frame.intersects(statusFrame) })
-            ?? panel.screen
-            ?? NSScreen.main
-        let visibleFrame = screen?.visibleFrame ?? .zero
-        panel.setFrameOrigin(MenuBarPanelPlacement.origin(
-            panelSize: panelSize, statusFrame: statusFrame, visibleFrame: visibleFrame
-        ))
-    }
-
-    private func installDismissMonitors() {
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] event in
-            guard let self, self.panel.isVisible else {
-                return event
-            }
-            if self.containsPanelOrStatusButton(NSEvent.mouseLocation)
-                || event.window === self.panel || event.window === self.statusItem.button?.window {
-                return event
-            }
-            Task { @MainActor in
-                self.hide()
-            }
-            return event
-        }
-
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] _ in
-            // Status-bar mouse-down can be delivered by the global monitor even
-            // though the button action arrives locally on mouse-up. Do not let
-            // outside-click dismissal race with that button's toggle action.
-            guard let self, !self.containsPanelOrStatusButton(NSEvent.mouseLocation) else { return }
-            Task { @MainActor in
-                self.hide()
-            }
-        }
-    }
-
-    private func containsPanelOrStatusButton(_ point: NSPoint) -> Bool {
-        guard let button = statusItem.button, let window = button.window else {
-            return panel.frame.contains(point)
-        }
-        let statusFrame = window.convertToScreen(button.convert(button.bounds, to: nil))
-        return !MenuBarPanelPlacement.shouldDismiss(
-            click: point, panelFrame: panel.frame, statusFrame: statusFrame
+        let connectionItem = NSMenuItem(
+            title: model.connectionTitle,
+            action: #selector(menuToggleConnection(_:)),
+            keyEquivalent: ""
         )
+        connectionItem.target = self
+        connectionItem.isEnabled = model.isConnectionEnabled
+        connectionItem.image = NSImage(
+            systemSymbolName: model.isStarted ? "bolt.slash.fill" : "bolt.fill",
+            accessibilityDescription: nil
+        )
+        menu.addItem(connectionItem)
+
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem.sectionHeader(title: store.text(.outboundMode)))
+        for mode in OutboundMode.allCases {
+            let modeItem = NSMenuItem(
+                title: store.text(mode.titleKey),
+                action: #selector(menuSelectOutboundMode(_:)),
+                keyEquivalent: ""
+            )
+            modeItem.target = self
+            modeItem.representedObject = mode.rawValue
+            modeItem.state = model.selectedMode == mode ? .on : .off
+            menu.addItem(modeItem)
+        }
+
+        menu.addItem(.separator())
+        let tunItem = NSMenuItem(
+            title: store.text(.menuTunMode),
+            action: #selector(menuToggleTun(_:)),
+            keyEquivalent: ""
+        )
+        tunItem.target = self
+        tunItem.state = model.isTunEnabled ? .on : .off
+        tunItem.isEnabled = model.isTunControlEnabled
+        menu.addItem(tunItem)
+
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem.sectionHeader(title: store.text(.menuNodes)))
+
+        if model.proxyGroups.isEmpty {
+            if let hint = model.emptyNodesHint {
+                let emptyItem = NSMenuItem(title: hint, action: nil, keyEquivalent: "")
+                emptyItem.isEnabled = false
+                menu.addItem(emptyItem)
+            }
+        } else {
+            for group in model.proxyGroups {
+                let groupItem = NSMenuItem(title: group.name, action: nil, keyEquivalent: "")
+                groupItem.subtitle = group.selectedNodeDisplay
+                groupItem.isEnabled = true
+
+                let submenu = NSMenu(title: group.name)
+                submenu.autoenablesItems = false
+                for node in group.nodes {
+                    let nodeItem = NSMenuItem(
+                        title: node.displayTitle,
+                        action: group.isSelectable ? #selector(menuSelectProxyNode(_:)) : nil,
+                        keyEquivalent: ""
+                    )
+                    nodeItem.target = group.isSelectable ? self : nil
+                    nodeItem.state = node.isSelected ? .on : .off
+                    nodeItem.isEnabled = group.isSelectable && !store.isRuntimeTransitioning
+                    if group.isSelectable {
+                        nodeItem.representedObject = ProxyNodeSelectionPayload(
+                            groupName: group.name,
+                            nodeName: node.name
+                        )
+                    }
+                    submenu.addItem(nodeItem)
+                }
+                groupItem.submenu = submenu
+                menu.addItem(groupItem)
+            }
+
+            if model.showsDelayTest {
+                let delayItem = NSMenuItem(
+                    title: model.delayTestTitle,
+                    action: #selector(menuRunDelayTest(_:)),
+                    keyEquivalent: ""
+                )
+                delayItem.target = self
+                delayItem.isEnabled = model.isDelayTestEnabled
+                delayItem.image = NSImage(
+                    systemSymbolName: "speedometer",
+                    accessibilityDescription: nil
+                )
+                menu.addItem(delayItem)
+            }
+        }
+
+        menu.addItem(.separator())
+        let openWindowItem = NSMenuItem(
+            title: store.text(.menuOpenMainWindow),
+            action: #selector(menuOpenMainWindow(_:)),
+            keyEquivalent: ""
+        )
+        openWindowItem.target = self
+        openWindowItem.image = NSImage(
+            systemSymbolName: "macwindow",
+            accessibilityDescription: nil
+        )
+        menu.addItem(openWindowItem)
+
+        let quitItem = NSMenuItem(
+            title: store.text(.menuQuitNexora),
+            action: #selector(menuQuit(_:)),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
     }
+
+    // MARK: - Actions
+
+    @objc
+    private func menuToggleConnection(_ sender: NSMenuItem) {
+        Task { @MainActor [store] in
+            await store.toggleRuntime(configPath: store.configPath)
+        }
+    }
+
+    @objc
+    private func menuSelectOutboundMode(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let mode = OutboundMode(rawValue: rawValue) else {
+            return
+        }
+        Task { @MainActor [store] in
+            await store.setOutboundMode(mode)
+        }
+    }
+
+    @objc
+    private func menuToggleTun(_ sender: NSMenuItem) {
+        let nextValue = !store.isTunEnabled
+        Task { @MainActor [store] in
+            await store.setTunEnabled(nextValue)
+        }
+    }
+
+    @objc
+    private func menuSelectProxyNode(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? ProxyNodeSelectionPayload else {
+            return
+        }
+        Task { @MainActor [store] in
+            await store.selectProxyRemote(groupName: payload.groupName, nodeName: payload.nodeName)
+        }
+    }
+
+    @objc
+    private func menuRunDelayTest(_ sender: NSMenuItem) {
+        Task { @MainActor [store] in
+            await store.refreshProxiesAndLatency()
+        }
+    }
+
+    @objc
+    private func menuOpenMainWindow(_ sender: NSMenuItem) {
+        onOpenMainWindow()
+    }
+
+    @objc
+    private func menuQuit(_ sender: NSMenuItem) {
+        NSApp.terminate(nil)
+    }
+
+    // MARK: - Status Icon Observation
 
     private func observeStore() {
         withObservationTracking {
-            _ = store.isStarted
+            _ = store.runtimeSnapshot
+            _ = store.systemProxyErrorMessage
+            _ = store.language
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else {
@@ -233,61 +272,49 @@ final class MenuBarPanelController: NSObject {
     }
 
     private func updateStatusIcon() {
-        statusItem.button?.image = NexoraStatusIcon.image()
-        statusItem.button?.toolTip = "Nexora · \(store.text(store.isStarted ? .running : .stopped))"
-    }
-}
-
-private final class MenuBarPanelWindow: NSPanel {
-    var onCancel: (() -> Void)?
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown || event.type == .rightMouseDown,
-           let contentView {
-            let point = contentView.convert(event.locationInWindow, from: nil)
-            var target = contentView.hitTest(point)
-            var clickedEditor = false
-            while let view = target {
-                if view is NSTextField || view is NSTextView {
-                    clickedEditor = true
-                    break
-                }
-                target = view.superview
-            }
-            if !clickedEditor { makeFirstResponder(self) }
+        let state = store.menuBarStatusIconState
+        let tooltip = statusTooltip(for: state)
+        if state != lastIconState {
+            statusItem.button?.image = NexoraStatusIcon.image(state: state)
+            lastIconState = state
         }
-        super.sendEvent(event)
+        if tooltip != lastTooltip {
+            statusItem.button?.toolTip = tooltip
+            statusItem.button?.setAccessibilityLabel(tooltip)
+            lastTooltip = tooltip
+        }
     }
 
-    override func resignKey() {
-        makeFirstResponder(self)
-        super.resignKey()
-    }
-
-    override func cancelOperation(_ sender: Any?) {
-        onCancel?()
-    }
-
-    override var canBecomeKey: Bool {
-        true
-    }
-
-    override var canBecomeMain: Bool {
-        false
+    private func statusTooltip(for state: MenuBarStatusIconState) -> String {
+        switch state {
+        case .stopped:
+            if store.runtimeSnapshot.phase == .connecting {
+                return "Nexora · \(store.text(.updating))"
+            }
+            return "Nexora · \(store.text(.stopped))"
+        case .connected:
+            return "Nexora · \(store.text(.connected))"
+        case .tunActive:
+            return "Nexora · \(store.text(.connected)) · TUN"
+        case .attention:
+            switch store.runtimeSnapshot.phase {
+            case .recovering:
+                return "Nexora · \(store.text(.menuRecovering))"
+            case .cleanupPending:
+                return "Nexora · \(store.text(.proxyRestorePending))"
+            default:
+                return "Nexora · \(store.text(.menuAttention))"
+            }
+        }
     }
 }
 
-private struct MenuBarPanelRootView: View {
-    @Bindable var store: AppStore
-    @Bindable var systemAppearanceMonitor: SystemAppearanceMonitor
+private final class ProxyNodeSelectionPayload: NSObject {
+    let groupName: String
+    let nodeName: String
 
-    var body: some View {
-        MenuBarPanelView(store: store)
-            .preferredColorScheme(
-                store.appearanceMode.resolvedColorScheme(
-                    systemColorScheme: systemAppearanceMonitor.colorScheme
-                )
-            )
-            .environment(\.locale, store.language.locale)
+    init(groupName: String, nodeName: String) {
+        self.groupName = groupName
+        self.nodeName = nodeName
     }
 }

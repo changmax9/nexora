@@ -23,6 +23,13 @@ public enum MihomoConfigurationInspector {
         guard let configuration = try Yams.compose(yaml: yaml), configuration.mapping != nil else {
             throw MihomoConfigurationInspectionError.invalidMapping
         }
+        return try inspect(node: configuration)
+    }
+
+    static func inspect(node configuration: Node) throws -> MihomoConfigurationSettings {
+        guard configuration.mapping != nil else {
+            throw MihomoConfigurationInspectionError.invalidMapping
+        }
         func value(_ key: String) -> Node? { MihomoYAMLValue.value(key, in: configuration) }
         let mixedPort = try port(value("mixed-port"), field: "mixed-port") ?? 7890
         let controller = try endpoint(

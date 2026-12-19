@@ -60,9 +60,12 @@ struct WebsiteRouteObservation {
         socket.flatMap { matches[$0] }
     }
 
+    private static let iso8601Fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let iso8601 = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     private static func timestamp(_ value: String) -> Date? {
-        (try? Date(value, strategy: .iso8601.time(includingFractionalSeconds: true)))
-            ?? (try? Date(value, strategy: .iso8601))
+        (try? Date(value, strategy: iso8601Fractional))
+            ?? (try? Date(value, strategy: iso8601))
     }
 
     // A short connection may open and close between snapshots. In that case

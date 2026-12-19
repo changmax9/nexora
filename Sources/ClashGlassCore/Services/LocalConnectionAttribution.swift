@@ -37,25 +37,18 @@ struct ConnectionOwnerQuery: Hashable {
 enum LocalConnectionAttribution {
     static func lookup(_ queries: Set<ConnectionOwnerQuery>) async -> [ConnectionOwnerQuery: ConnectionApplication] {
         guard !queries.isEmpty else { return [:] }
-        return await Task.detached(priority: .utility) {
-            let process = Process()
-            let pipe = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-            let ports = Set(queries.map(\.listenerPort))
-            let filter = ports.count == 1 ? ports.compactMap { $0 }.first : nil
-            process.arguments = ["-nP", "-a", filter.map { "-iTCP:\($0)" } ?? "-iTCP", "-sTCP:ESTABLISHED", "-F0pcn"]
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { return [:] }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return [:] }
-            return owners(in: data, queries: queries) { pid in
-                var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-                guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
-                return buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-            }
-        }.value
+        let ports = Set(queries.map(\.listenerPort))
+        let filter = ports.count == 1 ? ports.compactMap { $0 }.first : nil
+        let arguments = ["-nP", "-a", filter.map { "-iTCP:\($0)" } ?? "-iTCP", "-sTCP:ESTABLISHED", "-F0pcn"]
+        guard let output = try? await BoundedProcess.run(
+            executable: URL(fileURLWithPath: "/usr/sbin/lsof"), arguments: arguments,
+            timeout: .seconds(3), limit: 4 * 1_024 * 1_024, includeErrors: false
+        ), !output.truncated, output.status == 0, !Task.isCancelled else { return [:] }
+        return owners(in: output.data, queries: queries) { pid in
+            var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+            return buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        }
     }
 
     static func owners(in data: Data, queries: Set<ConnectionOwnerQuery>,

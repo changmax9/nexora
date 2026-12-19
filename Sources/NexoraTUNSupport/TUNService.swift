@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 import Yams
@@ -97,10 +98,119 @@ public struct TUNServiceError: LocalizedError, Sendable {
     func status(reply: @escaping @Sendable (Bool, String) -> Void)
     func checkHealth(reply: @escaping @Sendable (Bool, Int32) -> Void)
     func flushDNSCache(reply: @escaping @Sendable () -> Void)
+    func verifiedListeningPorts(for encodedPorts: Data, reply: @escaping @Sendable (Data) -> Void)
+}
+
+public enum TUNListeningPortInspector {
+    public static let maximumQueryPorts = 16
+    private static let maximumDescriptorCount = 65_536
+
+    public static func encodePorts(_ ports: [Int]) -> Data {
+        let sanitized = sanitizedPorts(ports)
+        var data = Data(capacity: sanitized.count * 2)
+        for port in sanitized {
+            var value = UInt16(port).bigEndian
+            withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+        }
+        return data
+    }
+
+    public static func decodePorts(_ data: Data) -> [Int] {
+        guard data.count <= maximumQueryPorts * 2, data.count.isMultiple(of: 2) else {
+            return []
+        }
+        let bytes = [UInt8](data)
+        var ports: [Int] = []
+        ports.reserveCapacity(bytes.count / 2)
+        var index = 0
+        while index + 1 < bytes.count {
+            let port = Int(UInt16(bytes[index]) << 8 | UInt16(bytes[index + 1]))
+            if (1...65_535).contains(port) {
+                ports.append(port)
+            }
+            index += 2
+        }
+        return sanitizedPorts(ports)
+    }
+
+    public static func sanitizedPorts(_ ports: [Int]) -> [Int] {
+        var unique = Set<Int>()
+        for port in ports where (1...65_535).contains(port) {
+            unique.insert(port)
+            if unique.count >= maximumQueryPorts {
+                break
+            }
+        }
+        return unique.sorted()
+    }
+
+    public static func listeningTCPPorts(pid: Int32, matching ports: [Int]) -> Set<Int> {
+        guard pid > 0 else { return [] }
+        let wanted = Set(sanitizedPorts(ports))
+        guard !wanted.isEmpty else { return [] }
+        let descriptors = listFileDescriptors(for: pid)
+        guard !descriptors.isEmpty else { return [] }
+
+        var matched = Set<Int>()
+        let socketInfoSize = Int32(MemoryLayout<socket_fdinfo>.stride)
+        for descriptor in descriptors where descriptor.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var info = socket_fdinfo()
+            let bytes = withUnsafeMutablePointer(to: &info) { pointer in
+                proc_pidfdinfo(pid, descriptor.proc_fd, PROC_PIDFDSOCKETINFO, pointer, socketInfoSize)
+            }
+            guard bytes == socketInfoSize,
+                  info.psi.soi_kind == SOCKINFO_TCP,
+                  info.psi.soi_proto.pri_tcp.tcpsi_state == TSI_S_LISTEN else {
+                continue
+            }
+            let rawPort = UInt16(truncatingIfNeeded: info.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport)
+            let port = Int(UInt16(bigEndian: rawPort))
+            if wanted.contains(port) {
+                matched.insert(port)
+                if matched.count == wanted.count {
+                    break
+                }
+            }
+        }
+        return matched
+    }
+
+    private static func listFileDescriptors(for pid: Int32) -> [proc_fdinfo] {
+        let entrySize = MemoryLayout<proc_fdinfo>.stride
+        guard entrySize > 0 else { return [] }
+        var capacity = 64
+        for _ in 0..<4 {
+            let estimate = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+            guard estimate > 0 else { return [] }
+            let estimatedCount = Int(estimate) / entrySize
+            capacity = min(maximumDescriptorCount, max(capacity, estimatedCount + 32))
+            let bufferSize = Int32(capacity * entrySize)
+            var descriptors = [proc_fdinfo](
+                repeating: proc_fdinfo(proc_fd: 0, proc_fdtype: 0),
+                count: capacity
+            )
+            let filled = descriptors.withUnsafeMutableBytes { raw in
+                proc_pidinfo(pid, PROC_PIDLISTFDS, 0, raw.baseAddress, bufferSize)
+            }
+            guard filled >= 0 else { return [] }
+            let count = Int(filled) / entrySize
+            if count < capacity || capacity >= maximumDescriptorCount {
+                return Array(descriptors.prefix(count))
+            }
+            capacity = min(maximumDescriptorCount, capacity * 2)
+        }
+        return []
+    }
 }
 
 public enum TUNConfiguration {
     public static let maximumSize = 8 * 1024 * 1024
+
+    public struct NormalizedPair {
+        public let privilegedYAML: String
+        public let redactedYAML: String
+        public let mapping: Node.Mapping
+    }
 
     /// Converts the selected profile to a private helper configuration. The helper
     /// repeats this normalization at the privilege boundary, never accepting paths
@@ -108,6 +218,18 @@ public enum TUNConfiguration {
     public static func normalized(yaml: String, secret: String) throws -> String {
         var config = try profileNode(yaml)
         return try normalized(config: &config, secret: secret)
+    }
+
+    /// Normalizes an already-composed mapping directly into privileged and secret-redacted
+    /// YAML without serializing and re-parsing intermediate copies.
+    public static func normalizedPair(from mapping: Node.Mapping, secret: String) throws -> NormalizedPair {
+        var budget = maximumSize
+        guard var config = try expanded(.mapping(mapping), depth: 0, budget: &budget, privileged: true).mapping else {
+            throw TUNServiceError("The TUN profile must be a YAML mapping.")
+        }
+        let privilegedYAML = try normalized(config: &config, secret: secret)
+        let redactedYAML = try serializeRedactingSecret(from: config)
+        return NormalizedPair(privilegedYAML: privilegedYAML, redactedYAML: redactedYAML, mapping: config)
     }
 
     private static func normalized(config: inout Node.Mapping, secret: String) throws -> String {
@@ -125,9 +247,6 @@ public enum TUNConfiguration {
             "allow-private-network": Node("false", Tag(.bool)),
         ]
         config = removingUnmanagedListeners(from: config)
-        let privilegedOnly: Set<String> = ["tls", "geox-url", "geo-auto-update", "geo-update-interval", "ebpf"]
-        config = Node.Mapping(config.filter { !privilegedOnly.contains($0.key.string?.lowercased() ?? "") },
-                              config.tag, config.style, config.mark, config.anchor)
         for key in ["redir-port", "tproxy-port"] where config[key] != nil {
             config[key] = Node("0", Tag(.int))
         }
@@ -179,6 +298,7 @@ public enum TUNConfiguration {
         let enabled = Node("true", Tag(.bool))
         var tun: Node = ["enable": enabled, "stack": "mixed", "auto-route": enabled,
                          "auto-detect-interface": enabled, "endpoint-independent-nat": enabled,
+                         "mtu": Node("1500", Tag(.int)),
                          "dns-hijack": ["any:53", "tcp://any:53"]]
         for key in [
             "mtu",
@@ -203,7 +323,15 @@ public enum TUNConfiguration {
             }
         }
         dns["enable"] = Node("true", Tag(.bool))
-        if dns["nameserver"] == nil { dns["nameserver"] = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"] }
+        if dns["nameserver"] == nil {
+            dns["nameserver"] = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]
+            if dns["default-nameserver"] == nil {
+                dns["default-nameserver"] = ["223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8"]
+            }
+            if dns["proxy-server-nameserver"] == nil {
+                dns["proxy-server-nameserver"] = ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query", "https://1.1.1.1/dns-query"]
+            }
+        }
         config["dns"] = dns
         if dns["enhanced-mode"]?.string?.lowercased() == "fake-ip" {
             normalizeFakeIPSniffer(in: &config)
@@ -263,7 +391,10 @@ public enum TUNConfiguration {
     }
 
     public static func redactingSecret(from normalizedYAML: String) throws -> String {
-        let config = try profileNode(normalizedYAML)
+        try serializeRedactingSecret(from: try profileNode(normalizedYAML))
+    }
+
+    private static func serializeRedactingSecret(from config: Node.Mapping) throws -> String {
         let redacted = Node.Mapping(
             config.compactMap { pair in
                 if pair.key.string?.lowercased() == "secret" {
@@ -302,11 +433,26 @@ public enum TUNConfiguration {
         removingUnmanagedListeners(from: try profileNode(yaml, privileged: false))
     }
 
+    /// Expands an already-composed root node and strips unmanaged entry points without re-parsing YAML.
+    public static func managedMapping(from node: Node, rawByteCount: Int) throws -> Node.Mapping {
+        guard rawByteCount <= maximumSize, node.mapping != nil else {
+            throw TUNServiceError("The TUN profile is invalid or too large.")
+        }
+        var budget = maximumSize
+        guard let mapping = try expanded(node, depth: 0, budget: &budget, privileged: false).mapping else {
+            throw TUNServiceError("The TUN profile must be a YAML mapping.")
+        }
+        return removingUnmanagedListeners(from: mapping)
+    }
+
     private static func removingUnmanagedListeners(from mapping: Node.Mapping) -> Node.Mapping {
+        // Strip unmanaged inbound listeners, system/TLS trust overrides, NTP clock sync,
+        // and external asset updaters in both ordinary proxy and privileged TUN modes.
         let restricted: Set<String> = [
             "listeners", "tunnels", "ss-config", "vmess-config", "tuic-server",
             "external-controller-unix", "external-controller-pipe", "external-controller-tls",
             "external-ui", "external-ui-url", "external-ui-name", "external-doh-server",
+            "tls", "ntp", "geox-url", "geo-auto-update", "geo-update-interval", "ebpf",
         ]
         return Node.Mapping(mapping.filter { !restricted.contains($0.key.string?.lowercased() ?? "") },
                             mapping.tag, mapping.style, mapping.mark, mapping.anchor)

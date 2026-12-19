@@ -68,13 +68,20 @@ public enum ModeRowInteractionPolicy {
     public static let minimumHitHeight: Double = 40
 }
 
-struct LiquidGlassButtonStyle: ButtonStyle {
-    var radius: CGFloat = 12
-    var tint: Color?
-    var hoverScale = 1.025
-    var pressedScale = 0.975
+package struct LiquidGlassButtonStyle: ButtonStyle {
+    private let radius: CGFloat
+    private let tint: Color?
+    private let hoverScale: Double
+    private let pressedScale: Double
 
-    func makeBody(configuration: Configuration) -> some View {
+    package init(radius: CGFloat = 12, tint: Color? = nil, hoverScale: Double = 1.025, pressedScale: Double = 0.975) {
+        self.radius = radius
+        self.tint = tint
+        self.hoverScale = hoverScale
+        self.pressedScale = pressedScale
+    }
+
+    package func makeBody(configuration: Configuration) -> some View {
         LiquidGlassButtonBody(
             label: configuration.label,
             isPressed: configuration.isPressed,
@@ -100,7 +107,8 @@ private struct LiquidIconButtonStyle: ButtonStyle {
                 label: configuration.label
                     .frame(width: visibleSize, height: visibleSize),
                 isPressed: configuration.isPressed,
-                radius: visibleSize * 0.34,
+                radius: visibleSize == ToolbarControlMetrics.visibleSize
+                    ? ToolbarControlAppearancePolicy.controlCornerRadius : visibleSize * 0.34,
                 tint: tint,
                 hoverScale: 1.025,
                 pressedScale: 0.94
@@ -117,155 +125,15 @@ struct CoreStatusToolbarButton: View {
     let accessibilityTitle: String
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @State private var isHovering = false
 
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
-        let runningSurface = Color(
-            red: 139.0 / 255.0,
-            green: 249.0 / 255.0,
-            blue: 212.0 / 255.0
+        LiquidIconButton(
+            title: accessibilityTitle, symbol: symbol,
+            tint: isRunning ? Color(red: 0.35, green: 0.81, blue: 0.64).opacity(0.30) : nil,
+            action: action
         )
-        let referenceInk = Color(
-            red: 31.0 / 255.0,
-            green: 25.0 / 255.0,
-            blue: 29.0 / 255.0
-        )
-        Button(action: action) {
-            ZStack {
-                Color.clear
-                    .frame(
-                        width: CGFloat(ToolbarControlMetrics.hitTarget),
-                        height: CGFloat(ToolbarControlMetrics.hitTarget)
-                    )
-
-                RoundedRectangle(
-                    cornerRadius: CGFloat(
-                        ToolbarControlAppearancePolicy.controlCornerRadius
-                    ),
-                    style: .continuous
-                )
-                .fill(
-                    isRunning
-                        ? runningSurface
-                        : palette.cardFill
-                )
-                .frame(
-                    width: CGFloat(ToolbarControlMetrics.visibleSize),
-                    height: CGFloat(ToolbarControlMetrics.visibleSize)
-                )
-                .overlay {
-                    RoundedRectangle(
-                        cornerRadius: CGFloat(
-                            ToolbarControlAppearancePolicy.controlCornerRadius
-                        ),
-                        style: .continuous
-                    )
-                    .strokeBorder(
-                        isRunning
-                            ? Color.white.opacity(0.32)
-                            : palette.cardStroke,
-                        lineWidth: 1
-                    )
-                }
-                .shadow(
-                    color: isRunning
-                        ? runningSurface.opacity(isHovering ? 0.28 : 0.14)
-                        : .clear,
-                    radius: 8,
-                    y: 3
-                )
-
-                Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(
-                        isRunning ? referenceInk : palette.secondaryText
-                    )
-            }
-            .frame(
-                width: CGFloat(ToolbarControlMetrics.hitTarget),
-                height: CGFloat(ToolbarControlMetrics.hitTarget),
-                alignment: .center
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .scaleEffect(isHovering && !reduceMotion ? 1.04 : 1)
-        .onHover { isHovering = $0 }
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72),
-            value: isHovering
-        )
-        .help(accessibilityTitle)
-        .accessibilityLabel(accessibilityTitle)
-    }
-}
-
-struct ToolbarMenuIconSurface: View {
-    let symbol: String
-    var size: CGFloat = CGFloat(ToolbarControlMetrics.visibleSize)
-    var isHovering = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let palette = GlassPalette(colorScheme: colorScheme)
-        let referenceSurface = colorScheme == .dark
-            ? Color.white
-            : Color.black
-        let referenceInk = colorScheme == .dark ? Color.black : Color.white
-        ZStack {
-            Color.clear
-                .frame(
-                    width: CGFloat(ToolbarControlMetrics.hitTarget),
-                    height: CGFloat(ToolbarControlMetrics.hitTarget)
-                )
-
-            Image(systemName: symbol)
-                .font(.system(size: size * 0.43, weight: .bold))
-                .foregroundStyle(referenceInk)
-                .frame(width: size, height: size)
-                .background(
-                    referenceSurface,
-                    in: RoundedRectangle(
-                        cornerRadius: CGFloat(
-                            ToolbarControlAppearancePolicy.controlCornerRadius
-                        ),
-                        style: .continuous
-                    )
-                )
-                .overlay {
-                    RoundedRectangle(
-                        cornerRadius: CGFloat(
-                            ToolbarControlAppearancePolicy.controlCornerRadius
-                        ),
-                        style: .continuous
-                    )
-                        .strokeBorder(
-                            isHovering
-                                ? palette.selectionStroke.opacity(0.72)
-                                : Color.black.opacity(0.05),
-                            lineWidth: 1
-                        )
-                }
-                .shadow(
-                    color: Color.black.opacity(isHovering ? 0.12 : 0.07),
-                    radius: isHovering ? 9 : 6,
-                    y: 3
-                )
-                .scaleEffect(isHovering && !reduceMotion ? 1.04 : 1)
-        }
-        .frame(
-            width: CGFloat(ToolbarControlMetrics.hitTarget),
-            height: CGFloat(ToolbarControlMetrics.hitTarget),
-            alignment: .center
-        )
-        .contentShape(Rectangle())
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72),
-            value: isHovering
-        )
+        .foregroundStyle(isRunning ? palette.green : palette.secondaryText)
     }
 }
 
@@ -304,19 +172,15 @@ struct GlassActionPopoverButton: View {
     let accessibilityTitle: String
     let accent: Color
     @State private var isPresented = false
-    @State private var isHovering = false
     @Environment(\.clashGlassReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button { isPresented.toggle() } label: {
-            ToolbarMenuIconSurface(
-                symbol: ToolbarControlAppearancePolicy.quickEditSymbol,
-                isHovering: isHovering || isPresented
-            )
+        LiquidIconButton(
+            title: accessibilityTitle, symbol: ToolbarControlAppearancePolicy.quickEditSymbol,
+            tint: isPresented ? accent.opacity(0.32) : nil
+        ) {
+            isPresented.toggle()
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .accessibilityLabel(accessibilityTitle)
         .popover(isPresented: $isPresented, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 2) {
                 Label(accessibilityTitle, systemImage: "pencil")
@@ -352,8 +216,6 @@ struct GlassActionPopoverRow: View {
     let isEnabled: Bool
     var subtitle: String? = nil
     let action: () -> Void
-    @State private var isHovering = false
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -376,17 +238,9 @@ struct GlassActionPopoverRow: View {
             .padding(.horizontal, 12)
             .padding(.vertical, subtitle == nil ? 0 : 10)
             .frame(minHeight: 32)
-            .background {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.accentColor.opacity(isHovering && isEnabled ? 0.14 : 0))
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidRowStyle())
         .disabled(!isEnabled)
-        .onHover { isHovering = $0 }
-        .scaleEffect(isHovering && isEnabled && !reduceMotion ? 1.015 : 1)
-        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.82), value: isHovering)
     }
 }
 
@@ -399,38 +253,28 @@ private struct LiquidGlassButtonBody<Label: View>: View {
     let pressedScale: Double
     @State private var isHovering = false
     @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        // Track the laid-out bounds while only the visible surface moves.
+        let hovered = isHovering && enabled
+        let scale = LiquidControlMotion.scale(
+            isHovering: hovered, isPressed: isPressed, reduceMotion: reduceMotion,
+            hoverScale: hoverScale, pressedScale: pressedScale
+        )
+        // Only the visible surface moves. Press/release still belongs to the native Button.
         ZStack {
-            surface
-                .scaleEffect(LiquidControlMotion.scale(
-                    isHovering: isHovering, isPressed: isPressed, reduceMotion: reduceMotion,
-                    hoverScale: hoverScale, pressedScale: pressedScale
-                ))
-                .offset(y: isHovering && !isPressed && !reduceMotion ? -1.5 : 0)
-                .brightness(isHovering ? 0.025 : 0)
-                .shadow(color: .black.opacity(isHovering && !reduceMotion ? 0.12 : 0), radius: 10, y: 5)
+            label
+                .modifier(LiquidControlSurface(radius: radius, tint: tint, highlighted: hovered, pressed: isPressed))
+                .scaleEffect(x: scale, y: isPressed && !reduceMotion ? scale * 0.97 : scale)
+                .offset(y: hovered && !isPressed && !reduceMotion ? -1 : 0)
+                .brightness(hovered && !isPressed ? 0.025 : 0)
+                .opacity(enabled ? 1 : 0.58)
         }
         .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72), value: isHovering)
-        .animation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.68), value: isPressed)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.18), value: hovered)
+        .animation(reduceMotion ? nil : .spring(duration: isPressed ? 0.16 : 0.30, bounce: isPressed ? 0 : 0.23),
+                   value: isPressed)
         .onHover { isHovering = $0 }
-    }
-
-    @ViewBuilder
-    private var surface: some View {
-        if #available(macOS 26, *) {
-            label.glassEffect(.regular.tint(tint), in: .rect(cornerRadius: radius))
-        } else {
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-            label
-                .background(.ultraThinMaterial, in: shape)
-                .overlay {
-                    shape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.15 : 0.09), lineWidth: 1)
-                }
-        }
     }
 }
 
@@ -438,13 +282,24 @@ struct LiquidIconButton: View {
     let title: String
     let symbol: String
     var tint: Color? = nil
-    var size: CGFloat = 34
+    var size: CGFloat = CGFloat(ToolbarControlMetrics.visibleSize)
+    var inProgress = false
     let action: () -> Void
+    @Environment(\.clashGlassReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: size * 0.43, weight: .bold))
+            ZStack {
+                if inProgress {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: size * 0.43, weight: .bold))
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                }
+            }
+            .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12), value: symbol)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: inProgress)
         }
         .buttonStyle(LiquidIconButtonStyle(
             visibleSize: size,
@@ -483,65 +338,5 @@ struct LiquidActionButton: View {
         }
         .buttonStyle(LiquidGlassButtonStyle(radius: compact ? 10 : 12, tint: tint))
         .accessibilityLabel(title)
-    }
-}
-
-struct LiquidToggle: View {
-    let isOn: Bool
-    var tint: Color? = nil
-    let action: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-    @State private var isHovering = false
-
-    var body: some View {
-        let palette = GlassPalette(colorScheme: colorScheme)
-        let activeTint = tint ?? .accentColor
-        Button(action: action) {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule(style: .continuous)
-                    .fill(isOn ? activeTint.opacity(0.80) : palette.tertiaryText.opacity(0.20))
-                    .frame(width: 52, height: 32)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                isHovering ? activeTint.opacity(0.62) : Color.primary.opacity(0.08),
-                                lineWidth: isHovering ? 1.4 : 1
-                            )
-                    }
-                Circle()
-                    .fill(isOn ? palette.primaryText : palette.tertiaryText)
-                    .frame(width: 24, height: 24)
-                    .padding(.horizontal, 4)
-                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-                    .scaleEffect(isHovering && !reduceMotion ? 1.08 : 1)
-                    .rotation3DEffect(
-                        .degrees(isHovering && !reduceMotion ? (isOn ? 8 : -8) : 0),
-                        axis: (x: 0, y: 1, z: 0)
-                    )
-            }
-            .frame(width: 52, height: 32)
-        }
-        .buttonStyle(LiquidGlassButtonStyle(
-            radius: 16,
-            tint: isOn ? activeTint.opacity(0.25) : nil,
-            hoverScale: 1.05,
-            pressedScale: 0.94
-        ))
-        .onHover { hovering in
-            isHovering = hovering
-        }
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.64),
-            value: isHovering
-        )
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.70),
-            value: isOn
-        )
-        .frame(
-            width: 52,
-            height: CGFloat(LiquidControlInteractionPolicy.minimumHitTarget)
-        )
     }
 }

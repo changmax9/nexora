@@ -47,6 +47,7 @@ struct ProfileImportButton: View {
             ProfileURLImportSheet(store: store)
                 .tint(store.accent.color(for: colorScheme))
                 .accentColor(store.accent.color(for: colorScheme))
+                .environment(\.clashGlassReduceMotion, reduceMotion)
         }
     }
 
@@ -106,15 +107,7 @@ private struct ProfileURLImportSheet: View {
                     .font(.system(size: 13))
                     .padding(.horizontal, 12)
                     .frame(height: 40)
-                    .modifier(ProfileImportFieldSurface())
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(
-                                isURLFocused ? Color.accentColor.opacity(0.6) : .clear,
-                                lineWidth: 1.5
-                            )
-                            .allowsHitTesting(false)
-                    }
+                    .modifier(LiquidFieldSurface(radius: 12, focused: isURLFocused))
                     .focused($isURLFocused)
                     .disabled(isImporting)
                     .accessibilityLabel(store.text(.profileURL))
@@ -148,7 +141,6 @@ private struct ProfileURLImportSheet: View {
                     radius: 12,
                     tint: canImport ? store.accent.color(for: colorScheme).opacity(0.25) : nil
                 ))
-                .opacity(canImport ? 1 : 0.45)
         }
         .foregroundStyle(GlassPalette(colorScheme: colorScheme).primaryText)
     }
@@ -209,22 +201,6 @@ private struct ProfileURLImportSheet: View {
                     ?? error.localizedDescription
                 isURLFocused = true
             }
-        }
-    }
-}
-
-private struct ProfileImportFieldSurface: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.clashGlassReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        if reduceTransparency {
-            content.background(.background, in: shape)
-        } else if #available(macOS 26, *) {
-            content.glassEffect(.regular.interactive(!reduceMotion), in: shape)
-        } else {
-            content.background(.ultraThinMaterial, in: shape)
         }
     }
 }

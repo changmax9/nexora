@@ -6,6 +6,7 @@ struct WebsiteComparisonCard: View {
     @Bindable private var comparison: WebsiteComparisonStore
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isURLFocused: Bool
+    @Environment(\.clashGlassReduceMotion) private var reduceMotion
     @State private var showsRoute = false
 
     init(store: AppStore) {
@@ -15,7 +16,7 @@ struct WebsiteComparisonCard: View {
 
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
-        GlassCard(radius: 16, padding: 16) {
+        GlassCard(radius: 16, padding: 16, interactive: false) {
             VStack(alignment: .leading, spacing: 14) {
                 heading(palette: palette)
                 input(palette: palette)
@@ -41,7 +42,9 @@ struct WebsiteComparisonCard: View {
                    let probe = result.results.first(where: { $0.route == .nexora }) {
                     VStack(alignment: .leading, spacing: 6) {
                         Button {
-                            showsRoute.toggle()
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) {
+                                showsRoute.toggle()
+                            }
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "chevron.down")
@@ -52,10 +55,11 @@ struct WebsiteComparisonCard: View {
                                 Text(store.text(.websiteWhyRoute))
                                 Spacer()
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 7)
+                            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidRowStyle())
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .accessibilityHint(store.text(showsRoute ? .collapse : .expand))
 
@@ -131,18 +135,11 @@ struct WebsiteComparisonCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Button {
+            LiquidIconButton(title: store.text(.websiteCopyResults), symbol: "doc.on.doc", size: 28) {
                 guard let result = comparison.result else { return }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(result.copyText(language: store.language), forType: .string)
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(store.text(.websiteCopyResults))
-            .help(store.text(.websiteCopyResults))
             .disabled(comparison.result == nil || comparison.isRunning || comparison.isStale)
         }
     }
@@ -157,11 +154,7 @@ struct WebsiteComparisonCard: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background(palette.selectionTrack, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(isURLFocused ? Color.accentColor : palette.selectionStroke, lineWidth: isURLFocused ? 2 : 0.8)
-                    }
+                    .modifier(LiquidFieldSurface(radius: 10, focused: isURLFocused))
                     .focused($isURLFocused)
                     .accessibilityLabel(store.text(.websiteURL))
                     .accessibilityIdentifier("website.url")

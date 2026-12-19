@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 public struct SystemProxySettings: Codable, Equatable, Sendable {
     public let enabled: Bool
@@ -242,23 +243,50 @@ public struct SystemProxyService: Sendable {
 
     public func capture(service: String) throws -> SystemProxySnapshot {
         if let captureOverride { return try captureOverride(service) }
+        if runOverride != nil {
+            return SystemProxySnapshot(
+                web: try SystemProxySettings.parse(
+                    networksetupOutput: output(arguments: ["-getwebproxy", service])
+                ),
+                secureWeb: try SystemProxySettings.parse(
+                    networksetupOutput: output(arguments: ["-getsecurewebproxy", service])
+                ),
+                socks: try SystemProxySettings.parse(
+                    networksetupOutput: output(arguments: ["-getsocksfirewallproxy", service])
+                ),
+                bypassDomains: try bypassDomains(service: service)
+            )
+        }
+        let commands: [[String]] = [
+            ["-getwebproxy", service],
+            ["-getsecurewebproxy", service],
+            ["-getsocksfirewallproxy", service],
+            ["-getproxybypassdomains", service],
+        ]
+        let results = Mutex<[Result<String, Error>?]>(Array(repeating: nil, count: commands.count))
+        DispatchQueue.concurrentPerform(iterations: commands.count) { index in
+            let outcome = Result { try self.output(arguments: commands[index]) }
+            results.withLock { $0[index] = outcome }
+        }
+        let outputs = try results.withLock { slots in
+            try slots.enumerated().map { index, slot in
+                try (slot ?? .failure(SystemProxyError.commandFailed(commands[index]))).get()
+            }
+        }
         return SystemProxySnapshot(
-            web: try SystemProxySettings.parse(
-                networksetupOutput: output(arguments: ["-getwebproxy", service])
-            ),
-            secureWeb: try SystemProxySettings.parse(
-                networksetupOutput: output(arguments: ["-getsecurewebproxy", service])
-            ),
-            socks: try SystemProxySettings.parse(
-                networksetupOutput: output(arguments: ["-getsocksfirewallproxy", service])
-            ),
-            bypassDomains: try bypassDomains(service: service)
+            web: try SystemProxySettings.parse(networksetupOutput: outputs[0]),
+            secureWeb: try SystemProxySettings.parse(networksetupOutput: outputs[1]),
+            socks: try SystemProxySettings.parse(networksetupOutput: outputs[2]),
+            bypassDomains: parseBypassDomains(outputs[3], service: service)
         )
     }
 
     private func bypassDomains(service: String) throws -> [String] {
-        let message = try output(arguments: ["-getproxybypassdomains", service])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        parseBypassDomains(try output(arguments: ["-getproxybypassdomains", service]), service: service)
+    }
+
+    private func parseBypassDomains(_ raw: String, service: String) -> [String] {
+        let message = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if message == "There aren't any bypass domains set on \(service)." { return [] }
         return message.split(whereSeparator: \.isNewline).map(String.init)
     }
@@ -329,6 +357,7 @@ public enum SystemProxyError: Error, Equatable, LocalizedError {
     case noActiveService
     case commandFailed([String])
     case invalidOutput(String)
+    case activationNotVerified(String)
     case restorationNotVerified(String)
     case ownedByAnotherInstance
 
@@ -342,6 +371,8 @@ public enum SystemProxyError: Error, Equatable, LocalizedError {
             "networksetup failed: \(arguments.joined(separator: " "))"
         case .invalidOutput:
             "Could not read the current macOS proxy settings."
+        case let .activationNotVerified(service):
+            "macOS did not confirm the system proxy for \(service). Check the active network service and retry."
         case let .restorationNotVerified(service):
             "macOS proxy settings for \(service) were not restored. Retry restoring the system proxy."
         case .ownedByAnotherInstance:

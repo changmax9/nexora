@@ -38,7 +38,7 @@ struct DiagnosticsView: View {
                 },
             ]
         ) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 DiagnosticsStatusStrip(store: store)
                 WebsiteComparisonCard(store: store)
                 NetworkDoctorOverviewCard(store: store)
@@ -106,7 +106,7 @@ private struct DiagnosticsToolbarBrief: View {
         let isPlaceholder = store.networkDiagnosticReport.findings.isEmpty
         let tint = isPlaceholder ? palette.tertiaryText : diagnosticTint(brief.severity, palette: palette)
 
-        GlassCard(radius: 16, padding: 0) {
+        GlassCard(radius: 16, padding: 0, interactive: false) {
             HStack(spacing: 12) {
                 Image(systemName: isPlaceholder ? "stethoscope" : brief.symbol)
                     .font(.system(size: 16, weight: .bold))
@@ -214,7 +214,7 @@ private struct NetworkDoctorOverviewCard: View {
         let isPlaceholder = report.findings.isEmpty
         let tint = isPlaceholder ? palette.tertiaryText : diagnosticTint(report.severity, palette: palette)
 
-        GlassCard(radius: 16, padding: 0) {
+        GlassCard(radius: 16, padding: 0, interactive: false) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 14) {
                     Image(systemName: isPlaceholder ? "stethoscope" : report.severity.symbol)
@@ -280,7 +280,7 @@ private struct DiagnosticsSectionCard<Content: View>: View {
     var body: some View {
         let palette = GlassPalette(colorScheme: colorScheme)
 
-        GlassCard(radius: 16, padding: 0) {
+        GlassCard(radius: 16, padding: 0, interactive: false) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) {
                     Image(systemName: symbol)
@@ -367,8 +367,9 @@ private struct PortRadarList: View {
                 ForEach(store.networkPortChecks) { check in
                     PortRadarRow(
                         check: check,
+                        language: store.language,
                         severity: store.networkDiagnosticReport.findings.first {
-                            $0.title == "\(check.label) :\(check.port)"
+                            $0.portCheckID == check.id
                         }?.severity
                     )
                 }
@@ -379,6 +380,7 @@ private struct PortRadarList: View {
 
 private struct PortRadarRow: View {
     let check: NetworkPortCheck
+    let language: AppLanguage
     let severity: NetworkDiagnosticSeverity?
     @Environment(\.colorScheme) private var colorScheme
 
@@ -387,7 +389,7 @@ private struct PortRadarRow: View {
         HStack(spacing: 11) {
             DiagnosticStateDot(color: severity.map { diagnosticTint($0, palette: palette) }
                 ?? (check.isListening ? palette.green : palette.tertiaryText.opacity(0.65)))
-            Text(check.label)
+            Text(NetworkPortCheck.localizedLabel(check.label, language: language))
                 .font(.system(size: 13, weight: .bold, design: .rounded))
                 .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
@@ -395,7 +397,7 @@ private struct PortRadarRow: View {
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundStyle(palette.secondaryText)
             Spacer(minLength: 8)
-            Text(check.ownerDescription)
+            Text(check.ownerDescription(language: language))
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .foregroundStyle(palette.tertiaryText)
                 .lineLimit(1)
@@ -415,7 +417,7 @@ private struct DNSProbeList: View {
                 DiagnosticPlaceholderRow(text: store.text(.networkDiagnosisHint), symbol: "network")
             } else {
                 ForEach(store.networkDNSChecks) { check in
-                    DNSProbeRow(check: check)
+                    DNSProbeRow(check: check, language: store.language)
                 }
             }
         }
@@ -424,6 +426,7 @@ private struct DNSProbeList: View {
 
 private struct DNSProbeRow: View {
     let check: NetworkDNSCheck
+    let language: AppLanguage
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -435,7 +438,7 @@ private struct DNSProbeRow: View {
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
-                Text(check.detail)
+                Text(check.detail(language: language))
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(palette.tertiaryText)
                     .lineLimit(1)

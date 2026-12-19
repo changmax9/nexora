@@ -11,6 +11,7 @@ public struct PreparedRuntimeConfiguration: Equatable, Sendable {
     public let controllerSecret: String?
     public let dnsListenPort: Int?
     public let privilegedConfigurationData: Data?
+    public let settings: MihomoConfigurationSettings?
 
     public init(
         configURL: URL,
@@ -19,7 +20,8 @@ public struct PreparedRuntimeConfiguration: Equatable, Sendable {
         controllerURL: URL,
         controllerSecret: String?,
         dnsListenPort: Int?,
-        privilegedConfigurationData: Data? = nil
+        privilegedConfigurationData: Data? = nil,
+        settings: MihomoConfigurationSettings? = nil
     ) {
         self.configURL = configURL
         self.runtimeDirectoryURL = runtimeDirectoryURL
@@ -28,6 +30,7 @@ public struct PreparedRuntimeConfiguration: Equatable, Sendable {
         self.controllerSecret = controllerSecret
         self.dnsListenPort = dnsListenPort
         self.privilegedConfigurationData = privilegedConfigurationData
+        self.settings = settings
     }
 }
 
@@ -214,12 +217,16 @@ public struct RuntimeConfigurationPreparer: Sendable {
         runtimeDirectoryURL: URL,
         routingOverrides: [RoutingOverride] = [],
         privilegedTUN: Bool = false,
+        disableTUN: Bool = false,
         unifiedDelay: Bool = false
     ) throws -> PreparedRuntimeConfiguration {
         let sourceYAML = try String(contentsOf: sourceURL, encoding: .utf8)
-        let settings = try MihomoConfigurationInspector.inspect(yaml: sourceYAML)
+        guard let sourceNode = try Yams.compose(yaml: sourceYAML), sourceNode.mapping != nil else {
+            throw MihomoConfigurationInspectionError.invalidMapping
+        }
+        let settings = try MihomoConfigurationInspector.inspect(node: sourceNode)
         let vpnRuleTarget = try resolveVPNRuleTarget(
-            sourceYAML: sourceYAML,
+            sourceNode: sourceNode,
             routingOverrides: routingOverrides
         )
         let mixedPort = try portAllocator.availableTCPPort(
@@ -246,6 +253,7 @@ public struct RuntimeConfigurationPreparer: Sendable {
 
         return try finalizePreparedConfiguration(
             sourceYAML: sourceYAML,
+            sourceNode: sourceNode,
             runtimeDirectoryURL: runtimeDirectoryURL,
             mixedPort: mixedPort,
             controllerPort: controllerPort,
@@ -253,6 +261,7 @@ public struct RuntimeConfigurationPreparer: Sendable {
             routingOverrides: routingOverrides,
             vpnRuleTarget: vpnRuleTarget,
             privilegedTUN: privilegedTUN,
+            disableTUN: disableTUN,
             unifiedDelay: unifiedDelay
         )
     }
@@ -268,13 +277,17 @@ public struct RuntimeConfigurationPreparer: Sendable {
         unifiedDelay: Bool = false
     ) throws -> PreparedRuntimeConfiguration {
         let sourceYAML = try String(contentsOf: sourceURL, encoding: .utf8)
-        let settings = try MihomoConfigurationInspector.inspect(yaml: sourceYAML)
+        guard let sourceNode = try Yams.compose(yaml: sourceYAML), sourceNode.mapping != nil else {
+            throw MihomoConfigurationInspectionError.invalidMapping
+        }
+        let settings = try MihomoConfigurationInspector.inspect(node: sourceNode)
         let vpnRuleTarget = try resolveVPNRuleTarget(
-            sourceYAML: sourceYAML,
+            sourceNode: sourceNode,
             routingOverrides: routingOverrides
         )
         return try finalizePreparedConfiguration(
             sourceYAML: sourceYAML,
+            sourceNode: sourceNode,
             runtimeDirectoryURL: runtimeDirectoryURL,
             mixedPort: mixedPort,
             controllerPort: controllerPort,
@@ -282,19 +295,20 @@ public struct RuntimeConfigurationPreparer: Sendable {
             routingOverrides: routingOverrides,
             vpnRuleTarget: vpnRuleTarget,
             privilegedTUN: false,
+            disableTUN: true,
             existingControllerSecret: controllerSecret,
             unifiedDelay: unifiedDelay
         )
     }
 
     private func resolveVPNRuleTarget(
-        sourceYAML: String,
+        sourceNode: Node,
         routingOverrides: [RoutingOverride]
     ) throws -> String? {
         guard routingOverrides.contains(where: { $0.policy == .vpn }) else {
             return nil
         }
-        guard let target = RoutingVPNTargetResolver.target(from: sourceYAML) else {
+        guard let target = RoutingVPNTargetResolver.target(fromNode: sourceNode) else {
             throw RuntimeConfigurationError.missingVPNPolicyGroup
         }
         return target
@@ -302,6 +316,7 @@ public struct RuntimeConfigurationPreparer: Sendable {
 
     private func finalizePreparedConfiguration(
         sourceYAML: String,
+        sourceNode: Node,
         runtimeDirectoryURL: URL,
         mixedPort: Int,
         controllerPort: Int,
@@ -309,27 +324,41 @@ public struct RuntimeConfigurationPreparer: Sendable {
         routingOverrides: [RoutingOverride],
         vpnRuleTarget: String?,
         privilegedTUN: Bool,
+        disableTUN: Bool,
         existingControllerSecret: String? = nil,
         unifiedDelay: Bool
     ) throws -> PreparedRuntimeConfiguration {
         let controllerSecret = existingControllerSecret ?? (UUID().uuidString + UUID().uuidString)
-        var runtimeYAML = try rewrite(
-            yaml: sourceYAML,
+        let rewritten = try rewriteMapping(
+            sourceYAML: sourceYAML,
+            sourceNode: sourceNode,
             mixedPort: mixedPort,
             controllerPort: controllerPort,
             controllerSecret: controllerSecret,
             dnsListenPort: dnsListenPort,
             routingOverrides: routingOverrides,
             vpnRuleTarget: vpnRuleTarget,
+            disableTUN: disableTUN,
             unifiedDelay: unifiedDelay
         )
+        let runtimeYAML: String
         let privilegedConfigurationData: Data?
+        let effectiveSettings: MihomoConfigurationSettings
+        var mapping = rewritten.mapping
+        mapping.style = .block
         if privilegedTUN {
-            let privilegedYAML = try TUNConfiguration.normalized(yaml: runtimeYAML, secret: controllerSecret)
-            privilegedConfigurationData = Data(privilegedYAML.utf8)
-            runtimeYAML = try TUNConfiguration.redactingSecret(from: privilegedYAML)
+            let normalized = try TUNConfiguration.normalizedPair(from: mapping, secret: controllerSecret)
+            privilegedConfigurationData = Data(normalized.privilegedYAML.utf8)
+            runtimeYAML = normalized.redactedYAML
+            effectiveSettings = try MihomoConfigurationInspector.inspect(node: .mapping(normalized.mapping))
         } else {
             privilegedConfigurationData = nil
+            var output = try Yams.serialize(node: .mapping(mapping), allowUnicode: true)
+            if !routingOverrides.isEmpty {
+                output = Self.insertingRoutingOverrideComment(in: output, indentation: rewritten.ruleIndentation)
+            }
+            runtimeYAML = output
+            effectiveSettings = try MihomoConfigurationInspector.inspect(node: .mapping(mapping))
         }
         try PrivateFileStorage.ensurePrivateDirectory(at: runtimeDirectoryURL)
         let configURL = runtimeDirectoryURL.appendingPathComponent("config.yaml")
@@ -343,7 +372,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
             controllerURL: URL(string: "http://127.0.0.1:\(controllerPort)")!,
             controllerSecret: controllerSecret,
             dnsListenPort: dnsListenPort,
-            privilegedConfigurationData: privilegedConfigurationData
+            privilegedConfigurationData: privilegedConfigurationData,
+            settings: effectiveSettings
         )
     }
 
@@ -361,7 +391,12 @@ public struct RuntimeConfigurationPreparer: Sendable {
     /// The imported file remains the source of truth. Validate a compatible
     /// temporary copy only when an old DNS policy needs the same runtime fix.
     func validationConfiguration(yaml: String) throws -> String? {
-        guard var configuration = try Yams.compose(yaml: yaml), configuration.mapping != nil else {
+        guard yaml.utf8.count <= ManagedProfileDownloader.maximumPayloadBytes else {
+            throw ManagedProfileDownloadError.payloadTooLarge
+        }
+        guard var configuration = try Yams.compose(yaml: yaml),
+              configuration.mapping != nil,
+              ManagedProfileDownloader.withinExpansionBudget(configuration) else {
             throw MihomoConfigurationInspectionError.invalidMapping
         }
         guard normalizeLegacyDNSPolicies(in: &configuration) else { return nil }
@@ -370,17 +405,29 @@ public struct RuntimeConfigurationPreparer: Sendable {
         return try Yams.serialize(node: .mapping(mapping), allowUnicode: true)
     }
 
-    private func rewrite(
-        yaml: String,
+    private func rewriteMapping(
+        sourceYAML: String,
+        sourceNode: Node,
         mixedPort: Int,
         controllerPort: Int,
         controllerSecret: String,
         dnsListenPort: Int?,
         routingOverrides: [RoutingOverride],
         vpnRuleTarget: String?,
+        disableTUN: Bool,
         unifiedDelay: Bool
-    ) throws -> String {
-        var configuration = Node.mapping(try TUNConfiguration.managedMapping(yaml: yaml))
+    ) throws -> (mapping: Node.Mapping, ruleIndentation: String) {
+        var configuration = Node.mapping(try TUNConfiguration.managedMapping(
+            from: sourceNode,
+            rawByteCount: sourceYAML.utf8.count
+        ))
+        if disableTUN {
+            // Replace inherited TUN settings too. Only a connection may take over routes.
+            configuration["tun"] = [
+                "enable": Node("false", Tag(.bool)),
+                "auto-route": Node("false", Tag(.bool))
+            ]
+        }
         configuration["mixed-port"] = Node(String(mixedPort), Tag(.int))
         // Both macOS proxy protocols use the managed mixed listener. Leaving
         // imported dedicated listeners enabled can bind the same port twice.
@@ -396,11 +443,9 @@ public struct RuntimeConfigurationPreparer: Sendable {
             "allow-private-network": Node("false", Tag(.bool)),
         ]
         configuration["secret"] = Node(controllerSecret, Tag(.str), .singleQuoted)
-        // Measure end-to-end handshake + HTTP delay by default so protocol setup
-        // differences (e.g., TCP+Reality vs QUIC/Hysteria2) stay visible in UI and url-test.
-        if MihomoYAMLValue.value("unified-delay", in: configuration) == nil {
-            configuration["unified-delay"] = Node(unifiedDelay ? "true" : "false", Tag(.bool))
-        }
+        // Always apply Nexora's unified-delay preference so toggling RTT-only
+        // measurements in Settings overrides any profile default on next reload/start.
+        configuration["unified-delay"] = Node(unifiedDelay ? "true" : "false", Tag(.bool))
         configuration["tcp-concurrent"] = Node("true", Tag(.bool))
         if MihomoYAMLValue.value("find-process-mode", in: configuration) == nil {
             configuration["find-process-mode"] = Node("always", Tag(.str))
@@ -418,7 +463,7 @@ public struct RuntimeConfigurationPreparer: Sendable {
         let existingRules = MihomoYAMLValue.value("rules", in: configuration)
         let ruleIndentation: String
         if let mark = existingRules?.sequence?.mark,
-           let line = yaml.split(separator: "\n", omittingEmptySubsequences: false)
+           let line = sourceYAML.split(separator: "\n", omittingEmptySubsequences: false)
             .dropFirst(mark.line - 1).first,
            line.unicodeScalars.dropFirst(mark.column - 1).first == "-" {
             ruleIndentation = String(repeating: " ", count: max(0, mark.column - 1))
@@ -429,23 +474,18 @@ public struct RuntimeConfigurationPreparer: Sendable {
             try prependRoutingOverrides(routingOverrides, vpnTarget: vpnRuleTarget, to: &configuration)
         }
 
-        // Emit one complete YAML document. A literal scalar with a keep-chomping
-        // indicator can make libYAML emit an explicit document end; concatenating
-        // separately emitted top-level entries would then create invalid YAML.
-        var mapping = configuration.mapping!
-        mapping.style = .block
-        var output = try Yams.serialize(node: .mapping(mapping), allowUnicode: true)
-        if !routingOverrides.isEmpty,
-           let emitted = try Yams.compose(yaml: output),
-           let ruleKey = emitted.mapping?.first(where: { $0.key.string == "rules" })?.key,
-           let mark = ruleKey.mark {
-            // Only add a comment after the parsed key. Rule values and all scalar
-            // escaping stay entirely under the YAML emitter's control.
-            var lines = output.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            lines.insert("\(ruleIndentation)# Nexora routing overrides", at: mark.line)
-            output = lines.joined(separator: "\n")
+        return (configuration.mapping!, ruleIndentation)
+    }
+
+    private static func insertingRoutingOverrideComment(in output: String, indentation: String) -> String {
+        var lines = output.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let ruleKeyIndex = lines.firstIndex(where: { line in
+            line == "rules:" || line == "'rules':" || line == "\"rules\":"
+        }) else {
+            return output
         }
-        return output
+        lines.insert("\(indentation)# Nexora routing overrides", at: ruleKeyIndex + 1)
+        return lines.joined(separator: "\n")
     }
 
     private func prependRoutingOverrides(

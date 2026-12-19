@@ -94,6 +94,10 @@ enum RoutingProxyTargetCatalog {
         guard let configuration = try? Yams.compose(yaml: yaml) else {
             return []
         }
+        return staticTargets(fromNode: configuration)
+    }
+
+    static func staticTargets(fromNode configuration: Node) -> [RoutingProxyTarget] {
         var seen = Set<String>()
         var nodes: [RoutingProxyTarget] = []
         var groups: [RoutingProxyTarget] = []
@@ -268,8 +272,14 @@ enum RoutingInputNormalizer {
 
 enum RoutingVPNTargetResolver {
     static func target(from yaml: String) -> String? {
-        guard let configuration = try? Yams.compose(yaml: yaml),
-              let groups = MihomoYAMLValue.value("proxy-groups", in: configuration)?.sequence else {
+        guard let configuration = try? Yams.compose(yaml: yaml) else {
+            return nil
+        }
+        return target(fromNode: configuration)
+    }
+
+    static func target(fromNode configuration: Node) -> String? {
+        guard let groups = MihomoYAMLValue.value("proxy-groups", in: configuration)?.sequence else {
             return nil
         }
         let selector = groups.first { group in
@@ -295,6 +305,12 @@ struct RoutingOverrideRepository: Sendable {
     func overrides(profileID: ManagedProfile.ID) throws -> [RoutingOverride] {
         try loadRegistry()[profileID.uuidString, default: []]
             .sorted { $0.domain < $1.domain }
+    }
+
+    func replace(_ values: [RoutingOverride], profileID: ManagedProfile.ID) throws {
+        var registry = try loadRegistry()
+        registry[profileID.uuidString] = values.sorted { $0.domain < $1.domain }
+        try saveRegistry(registry)
     }
 
     func upsert(

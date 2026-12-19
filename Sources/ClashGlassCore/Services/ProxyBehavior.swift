@@ -1,94 +1,5 @@
 import Foundation
 
-enum ProxySelectionResolver {
-    static func selectedLeafNodeName(
-        selectedGroupName: String,
-        groups: [ProxyGroup]
-    ) -> String? {
-        var currentGroupName = selectedGroupName
-        var visitedGroupNames = Set<String>()
-
-        while visitedGroupNames.insert(currentGroupName).inserted {
-            guard let group = groups.first(where: { $0.name == currentGroupName }),
-                  let selectedNode = group.nodes.first(where: \.isSelected) else {
-                return nil
-            }
-            guard selectedNode.isGroup else {
-                return selectedNode.name
-            }
-            currentGroupName = selectedNode.name
-        }
-
-        return nil
-    }
-
-    static func targetGroups(
-        selectedGroupName: String,
-        nodeName: String,
-        groups: [ProxyGroup]
-    ) -> [String] {
-        guard let selectedGroup = groups.first(where: { $0.name == selectedGroupName }) else {
-            return []
-        }
-        if selectedGroup.kind.isAutomatic {
-            return preferredParentSelector(
-                selectedGroupName: selectedGroupName,
-                nodeName: nodeName,
-                groups: groups
-            ).map { [$0] } ?? []
-        }
-        guard selectedGroup.kind == .selector || selectedGroup.kind == .unknown else {
-            return []
-        }
-        guard selectedGroup.name == "GLOBAL" else {
-            return [selectedGroup.name]
-        }
-        let preferred = groups
-            .filter { candidate in
-                candidate.name != "GLOBAL"
-                    && candidate.kind == .selector
-                    && candidate.nodes.contains(where: { $0.name == nodeName })
-            }
-            .min { lhs, rhs in
-                lhs.nodes.count < rhs.nodes.count
-            }?
-            .name
-        return [selectedGroup.name, preferred].compactMap { $0 }
-    }
-
-    static func targetGroup(
-        selectedGroupName: String,
-        nodeName: String,
-        groups: [ProxyGroup]
-    ) -> String? {
-        targetGroups(
-            selectedGroupName: selectedGroupName,
-            nodeName: nodeName,
-            groups: groups
-        ).last
-    }
-
-    private static func preferredParentSelector(
-        selectedGroupName: String,
-        nodeName: String,
-        groups: [ProxyGroup]
-    ) -> String? {
-        groups
-            .filter { candidate in
-                candidate.kind == .selector
-                    && candidate.nodes.contains(where: { $0.name == selectedGroupName })
-                    && candidate.nodes.contains(where: { $0.name == nodeName })
-            }
-            .min { lhs, rhs in
-                if lhs.nodes.count == rhs.nodes.count {
-                    return lhs.name != "GLOBAL" && rhs.name == "GLOBAL"
-                }
-                return lhs.nodes.count < rhs.nodes.count
-            }?
-            .name
-    }
-}
-
 enum LatencyTestTargetResolver {
     static func testURL(
         nodeName: String,
@@ -299,6 +210,10 @@ struct LatencyTestProgress: Equatable, Sendable {
     var text: String {
         "Testing \(completed)/\(total)"
     }
+
+    func text(language: AppLanguage) -> String {
+        "\(language.text(.checking)) \(completed)/\(total)"
+    }
 }
 
 enum ProxyConnectionClosePlan: Equatable, Sendable {
@@ -316,8 +231,7 @@ enum ProxyConnectionClosePlan: Equatable, Sendable {
         var hasUnidentifiableAffected = false
 
         for entry in entries {
-            let hops = entry.chain
-                .split(separator: "/")
+            let hops = entry.chainHops
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             let isDirectOnly = !hops.isEmpty && hops.allSatisfy { Self.directChains.contains($0.uppercased()) }

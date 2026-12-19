@@ -547,6 +547,79 @@ struct ConfigurationParsingRegressionTests {
         #expect(store.controllerURL.port == 19090)
     }
 
+    @Test func ordinaryRuntimeStripsNTPAndTLSCAConfigsAndAppliesUnifiedDelayOverride() throws {
+        let yaml = """
+        mixed-port: 17890
+        external-controller: '127.0.0.1:19090'
+        unified-delay: false
+        ntp:
+          enable: true
+          server: evil.ntp.example
+          write-to-system: true
+        tls:
+          custom-certifactes:
+            - "-----BEGIN CERTIFICATE-----\\nMIIB\\n-----END CERTIFICATE-----"
+        geox-url:
+          geoip: https://evil.example/geoip.dat
+        geo-auto-update: true
+        geo-update-interval: 1
+        ebpf:
+          redirect-to-tun: [eth0]
+        proxies:
+          - name: TrojanNode
+            type: trojan
+            server: example.com
+            port: 443
+            password: secret
+            tls: true
+        proxy-groups: []
+        rules: ['MATCH,DIRECT']
+        """
+        let fixture = try ParsingFixture(yaml: yaml)
+        defer { fixture.remove() }
+        let prepared = try fixture.preparer.prepare(
+            sourceURL: fixture.sourceURL,
+            runtimeDirectoryURL: fixture.runtimeURL,
+            unifiedDelay: true
+        )
+        let runtime = try String(contentsOf: prepared.configURL, encoding: .utf8)
+        let doc = try #require(try Yams.compose(yaml: runtime))
+        #expect(doc["ntp"] == nil)
+        #expect(doc["tls"] == nil)
+        #expect(doc["geox-url"] == nil)
+        #expect(doc["geo-auto-update"] == nil)
+        #expect(doc["geo-update-interval"] == nil)
+        #expect(doc["ebpf"] == nil)
+        #expect(doc["unified-delay"]?.bool == true)
+        // Per-proxy tls fields inside proxies must remain intact.
+        #expect(doc["proxies"]?.sequence?.first?["tls"]?.bool == true)
+
+        let disabled = try fixture.preparer.prepare(
+            sourceURL: fixture.sourceURL,
+            runtimeDirectoryURL: fixture.runtimeURL,
+            unifiedDelay: false
+        )
+        let disabledDoc = try #require(try Yams.compose(yaml: String(contentsOf: disabled.configURL, encoding: .utf8)))
+        #expect(disabledDoc["unified-delay"]?.bool == false)
+    }
+
+    @Test func validationConfigurationRejectsAliasExpansionBomb() throws {
+        let bombYAML = """
+        a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]
+        b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+        c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]
+        d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]
+        e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]
+        f: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e, *e]
+        g: [*f, *f, *f, *f, *f, *f, *f, *f, *f, *f]
+        rules: ['MATCH,DIRECT']
+        """
+        let preparer = RuntimeConfigurationPreparer(geoDataSourceURL: nil)
+        #expect(throws: (any Error).self) {
+            _ = try preparer.validationConfiguration(yaml: bombYAML)
+        }
+    }
+
     private func openTCPListener(host: String) throws -> (fd: Int32, port: Int) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         try #require(fd >= 0)

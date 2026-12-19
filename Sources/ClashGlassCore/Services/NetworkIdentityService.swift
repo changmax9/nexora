@@ -38,25 +38,29 @@ public enum NetworkAddressPolicy {
 
 public enum SystemTunnelRouteDetector {
     public static func isActive() -> Bool {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
-        process.arguments = ["-rn", "-f", "inet"]
-        process.standardOutput = output
-        process.standardError = Pipe()
+        guard let output = try? BoundedProcess.runSynchronously(
+            executable: URL(fileURLWithPath: "/usr/sbin/netstat"),
+            arguments: ["-rn", "-f", "inet"],
+            timeout: .seconds(3),
+            limit: 262_144,
+            includeErrors: false
+        ), output.status == 0 else {
+            return false
+        }
+        return isActive(in: String(decoding: output.data, as: UTF8.self))
+    }
 
-        do {
-            try process.run()
-        } catch {
+    static func isActiveAsync() async -> Bool {
+        guard let output = try? await BoundedProcess.run(
+            executable: URL(fileURLWithPath: "/usr/sbin/netstat"),
+            arguments: ["-rn", "-f", "inet"],
+            timeout: .seconds(3),
+            limit: 262_144,
+            includeErrors: false
+        ), output.status == 0 else {
             return false
         }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0,
-              let routingTable = String(data: data, encoding: .utf8) else {
-            return false
-        }
-        return isActive(in: routingTable)
+        return isActive(in: String(decoding: output.data, as: UTF8.self))
     }
 
     public static func isActive(in routingTable: String) -> Bool {
@@ -100,50 +104,47 @@ public struct DirectNetworkIdentityFetcher: Sendable {
     }
 
     public func fetch(endpoint: URL) async throws -> NetworkIdentity {
-        let executableURL = executableURL
-        return try await Task.detached(priority: .utility) {
-            let process = Process()
-            let output = Pipe()
-            let errorOutput = Pipe()
-            process.executableURL = executableURL
-            process.arguments = [
-                "--disable",
-                "--silent",
-                "--show-error",
-                "--fail",
-                "--globoff",
-                "--location",
-                "--max-redirs", "3",
-                "--proto", "=https",
-                "--proto-redir", "=https",
-                "--max-filesize", "65536",
-                "--max-time", "8",
-                "--ipv4",
-                "--noproxy", "*",
-                "--proxy", "",
-                "--url",
-                endpoint.absoluteString,
-            ]
-            process.standardOutput = output
-            process.standardError = errorOutput
-
-            do {
-                try process.run()
-            } catch {
-                throw NetworkIdentityError.commandFailed(error.localizedDescription)
-            }
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            let errorData = errorOutput.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                let message = String(data: errorData, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                throw NetworkIdentityError.commandFailed(
-                    message?.isEmpty == false ? message! : "Direct IP lookup failed."
-                )
-            }
-            return try NetworkIdentityDecoder.decode(data)
-        }.value
+        let arguments = [
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--globoff",
+            "--location",
+            "--max-redirs", "3",
+            "--proto", "=https",
+            "--proto-redir", "=https",
+            "--max-filesize", "65536",
+            "--max-time", "8",
+            "--ipv4",
+            "--noproxy", "*",
+            "--proxy", "",
+            "--url",
+            endpoint.absoluteString,
+        ]
+        let output: BoundedProcess.Output
+        do {
+            output = try await BoundedProcess.run(
+                executable: executableURL,
+                arguments: arguments,
+                timeout: .seconds(10),
+                limit: 65_536,
+                includeErrors: false,
+                captureErrorsSeparately: true
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw NetworkIdentityError.commandFailed(error.localizedDescription)
+        }
+        guard output.status == 0 else {
+            let message = String(decoding: output.errorData, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NetworkIdentityError.commandFailed(
+                message.isEmpty ? "Direct IP lookup failed." : message
+            )
+        }
+        return try NetworkIdentityDecoder.decode(output.data)
     }
 }
 
@@ -173,20 +174,22 @@ public struct NetworkIdentityService: Sendable {
     var proxySessionConfiguration: @Sendable () -> URLSessionConfiguration = { .ephemeral }
     public let directFetcher: DirectNetworkIdentityFetcher
     public let systemTunnelDetector: @Sendable () -> Bool
+    private let usesDefaultTunnelDetector: Bool
 
     public init(
         endpoint: URL = NetworkIdentityService.defaultEndpoint,
         fallbackEndpoints: [URL]? = nil,
         ipv4Endpoint: URL = URL(string: "https://api4.ipify.org?format=json")!,
         directFetcher: DirectNetworkIdentityFetcher = DirectNetworkIdentityFetcher(),
-        systemTunnelDetector: @escaping @Sendable () -> Bool = SystemTunnelRouteDetector.isActive
+        systemTunnelDetector: (@Sendable () -> Bool)? = nil
     ) {
         self.endpoint = endpoint
         self.fallbackEndpoints = fallbackEndpoints
             ?? (endpoint == Self.defaultEndpoint ? Self.defaultFallbackEndpoints : [])
         self.ipv4Endpoint = ipv4Endpoint
         self.directFetcher = directFetcher
-        self.systemTunnelDetector = systemTunnelDetector
+        self.usesDefaultTunnelDetector = systemTunnelDetector == nil
+        self.systemTunnelDetector = systemTunnelDetector ?? SystemTunnelRouteDetector.isActive
     }
 
     public func fetchDirect() async throws -> NetworkIdentity {
@@ -243,6 +246,9 @@ public struct NetworkIdentityService: Sendable {
     }
 
     public func hasActiveSystemTunnel() async -> Bool {
+        if usesDefaultTunnelDetector {
+            return await SystemTunnelRouteDetector.isActiveAsync()
+        }
         let detector = systemTunnelDetector
         return await Task.detached(priority: .utility) {
             detector()

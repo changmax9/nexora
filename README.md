@@ -23,16 +23,17 @@ TUN state through Mihomo's controller API.
 - In-place updates for individual subscriptions or all saved subscriptions
 - Rule, Global, and Direct outbound modes
 - Per-profile routing overrides
-- Proxy latency testing and live traffic charts
+- Proxy latency testing (all nodes or single node), latency sorting, and live traffic charts
 - **Connections → By app** groups active connections by their source application. Expand an app to inspect hosts, rules and proxy chains. Totals follow the current search and update as connections open or close.
 - Website diagnostics comparing direct access and the current Nexora route without disconnecting
-- Menu bar quick access
+- Wi-Fi network automation rules that switch outbound mode automatically per SSID
+- Native macOS menu bar quick access and optional Dock icon hiding when closed
 - Light, dark, and live system appearance modes
 - English, Simplified Chinese, Traditional Chinese, Japanese, French, Russian,
   Spanish, and Portuguese interface support
-- Signed in-app updates powered by Sparkle
+- Signed automatic background updates powered by Sparkle (enabled by default; toggleable in Settings)
 - Liquid Glass broadcast announcements ([docs/announcements.md](docs/announcements.md))
-- No bundled subscriptions, sample profiles, or telemetry
+- No bundled subscriptions or sample profiles; optional anonymous daily version counts (app version, macOS major version, CPU architecture, and TUN state only — no IP, device ID, or proxy data; toggleable in Settings)
 
 ## Requirements
 
@@ -47,7 +48,7 @@ Download the current Mihomo core and Geo data:
 ./script/bootstrap.sh
 ```
 
-The bootstrap builds the Nexora security revision of Mihomo v1.19.34 from a pinned upstream commit, a checked-in patch and Go 1.27.5. Install Go with toolchain download support before building. To use a different release, set both
+The bootstrap builds the Nexora security revision of Mihomo v1.19.35 from a pinned upstream commit, a checked-in patch and Go 1.27.5. Install Go with toolchain download support before building. To use a different release, set both
 `MIHOMO_VERSION` and `MIHOMO_SHA256` to that release's tag and asset digest.
 
 Build and launch the app:
@@ -74,12 +75,14 @@ Build the community DMG locally with an Apple signing identity. This keeps the
 app, Mihomo, and the TUN helper signed by the same team:
 
 ```bash
-CODE_SIGN_IDENTITY="Apple Development: ..." ./script/package_release.sh 1.2.2 --community
+CODE_SIGN_IDENTITY="Apple Development: ..." ./script/package_release.sh 1.3.0 --community
 ```
 
-Stage that exact DMG and a source archive in a draft GitHub Release at a tag
-pointing to the matching source commit. Run the manual Release workflow with
-the version number; it verifies the DMG, signs it with Sparkle's EdDSA key,
+Build from a clean commit. Stage the DMG, its matching
+`Nexora-1.3.0.manifest.json`, and a source archive in a draft GitHub Release.
+Point the tag at that commit. The manual Release workflow compares the mounted
+app, DMG digest, build inputs, dependency lock, core patch and GeoData with
+the manifest. It then signs the DMG with Sparkle's EdDSA key,
 uploads the appcast, and publishes the release. Installed copies show an
 **Update** capsule beside the macOS window controls when a newer release is
 available.
@@ -89,7 +92,7 @@ adds source code archives to each release automatically. The version number
 determines an increasing build number so Sparkle can recognize updates from
 locally installed builds.
 Application preferences stay in `~/Library/Preferences`, while profiles and runtime data
-stay in `~/Library/Application Support/Nexora`; replacing the app bundle
+stay in `~/Library/Application Support/Nexora`. Replacing the app bundle
 does not remove either location.
 
 Community releases use Apple Development signing and are not notarized. macOS
