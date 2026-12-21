@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
   "announcement": {
-    "id": "20261221-nexora-1.3.1",
+    "id": "20261221-nexora-1.3.2",
     "kind": "update",
-    "title": "Nexora 1.3.1 现已发布",
-    "body": "• 新增 VLESS 与 Hysteria2 协议优化：运行时自动补齐 XUDP、TLS 指纹、高 BDP QUIC 接收窗口、随机端口跳跃与 NAT 保活，不修改原配置。\n• 设置页新增「协议与性能」：支持 Hysteria2 带宽预设档位与内核高吞吐内存档位（256 MiB），普通与 TUN 模式均生效。\n• 休眠唤醒与切网恢复后自动静默预热当前活跃节点，减少恢复后的首次握手等待。\n\n已开启后台自动更新的用户将在后台自动下载并安装；也可在「设置 → 关于 → 检查更新」立即升级。",
-    "publishedAt": "2026-12-21T03:58:05Z",
+    "title": "Nexora 1.3.2 现已发布",
+    "body": "• 新增「设置 → 协议与性能 → 允许 Trojan 跳过证书验证（不安全）」显式开关（默认关闭）：默认仍强制校验 Trojan TLS 证书，仅在显式开启后遵循配置中的 skip-cert-verify: true（普通与 TUN 模式均支持）。\n• 普通模式下关闭该开关时主动清除继承的 NEXORA_ALLOW_INSECURE_TROJAN 变量，防止意外绕过证书校验。\n• 「配置」卡片新增 Trojan skip-cert-verify: true 安全提示，内置 Mihomo 更新至 v1.19.35-nexora.2。\n\n已开启后台自动更新的用户将在后台自动下载并安装；也可在「设置 → 关于 → 检查更新」立即升级。",
+    "publishedAt": "2026-12-21T06:52:42Z",
     "displayPolicy": "once",
     "badge": "版本更新",
-    "maxVersion": "1.3.0",
+    "maxVersion": "1.3.1",
     "actionTitle": "查看更新说明",
-    "actionURL": "https://github.com/changmax9/nexora/releases/tag/v1.3.1",
+    "actionURL": "https://github.com/changmax9/nexora/releases/tag/v1.3.2",
     "localizations": {
       "en": {
-        "title": "Nexora 1.3.1 is now available",
-        "body": "• Added VLESS & Hysteria2 runtime optimization: automatically fills XUDP, TLS fingerprint, high-BDP QUIC receive windows, randomized port hopping, and NAT keep-alive without modifying imported YAML.\n• Added Settings → Protocol & Performance with Hysteria2 Brutal bandwidth presets and a High Throughput (256 MiB) core memory profile for both ordinary and TUN modes.\n• Added silent active-node pre-warming after system wake and network changes to reduce post-recovery handshake latency.\n\nUsers with automatic background updates enabled will update silently in the background, or open Settings → About → Check for Updates to upgrade now.",
+        "title": "Nexora 1.3.2 is now available",
+        "body": "• Added an opt-in Settings → Protocol & Performance → Allow Insecure Trojan (Skip Cert Verify) toggle (off by default): TLS certificate verification remains enforced unless explicitly enabled for both ordinary and TUN modes.\n• Strips any inherited NEXORA_ALLOW_INSECURE_TROJAN environment variable in ordinary mode when disabled.\n• Added profile card warnings for Trojan skip-cert-verify: true and updated bundled Mihomo to v1.19.35-nexora.2.\n\nUsers with automatic background updates enabled will update silently in the background, or open Settings → About → Check for Updates to upgrade now.",
         "badge": "Release Notice",
         "actionTitle": "Release Notes"
       }
