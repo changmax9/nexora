@@ -35,6 +35,8 @@ extension AppStore {
         cancelDiagnosticExplanation()
         runtimeMonitorTask?.cancel()
         runtimeMonitorTask = nil
+        proxyPrewarmTask?.cancel()
+        proxyPrewarmTask = nil
         stopTrafficStream()
         if coreService.isProcessRunning { coreService.stopImmediately() }
         coreStatus = coreService.status

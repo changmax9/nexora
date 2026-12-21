@@ -1,4 +1,5 @@
 import Foundation
+import NexoraTUNSupport
 import Observation
 import Synchronization
 import Testing
@@ -46,8 +47,45 @@ struct LightweightRuntimeTests {
         )
         #expect(helperSource.contains("static let goMemoryLimit = \"\(MihomoRuntimeEnvironment.goMemoryLimit)\""))
         #expect(helperSource.contains("static let goGC = \"\(MihomoRuntimeEnvironment.goGC)\""))
-        #expect(helperSource.contains("child.environment = Self.childEnvironment(homeDirectoryPath: directory.path)"))
+        #expect(helperSource.contains("child.environment = Self.childEnvironment(homeDirectoryPath: directory.path, profile: performanceProfile)"))
         #expect(!helperSource.contains("ProcessInfo.processInfo.environment"))
+    }
+
+    @Test func highThroughputProfileRaisesGoMemoryLimitsAndStripsMarkerAtBoundary() throws {
+        let ordinary = MihomoRuntimeEnvironment.ordinaryEnvironment(
+            base: ["PATH": "/usr/bin:/bin", "HOME": "/Users/fixture"],
+            profile: .highThroughput
+        )
+        #expect(ordinary["GOMEMLIMIT"] == "256MiB")
+        #expect(ordinary["GOGC"] == "100")
+
+        let privileged = MihomoRuntimeEnvironment.privilegedEnvironment(
+            homeDirectoryPath: "/var/run/nexora-tun-fixture",
+            profile: .highThroughput
+        )
+        #expect(Set(privileged.keys) == Set(["PATH", "HOME", "GOMEMLIMIT", "GOGC"]))
+        #expect(privileged["GOMEMLIMIT"] == "256MiB")
+        #expect(privileged["GOGC"] == "100")
+
+        let baseYAML = """
+        external-controller: '127.0.0.1:9090'
+        secret: '0123456789abcdef0123456789abcdef'
+        mixed-port: 7890
+        rules:
+          - MATCH,DIRECT
+        """
+        let embedded = TUNConfiguration.embeddingPerformanceProfile(.highThroughput, in: baseYAML)
+        #expect(embedded.hasPrefix(TUNConfiguration.highThroughputDirective))
+        #expect(TUNConfiguration.requestedPerformanceProfile(in: Data(embedded.utf8)) == .highThroughput)
+        #expect(TUNConfiguration.requestedPerformanceProfile(in: Data(baseYAML.utf8)) == .lightweight)
+        #expect(TUNConfiguration.requestedPerformanceProfile(
+            in: Data("# nexora-performance: arbitrary\n\(baseYAML)".utf8)
+        ) == .lightweight)
+
+        let validated = try TUNConfiguration.validateAtBoundary(Data(embedded.utf8))
+        let validatedText = String(decoding: validated, as: UTF8.self)
+        #expect(!validatedText.contains("nexora-performance"))
+        #expect(TUNConfiguration.requestedPerformanceProfile(in: validated) == .lightweight)
     }
 
     @MainActor

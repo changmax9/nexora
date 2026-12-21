@@ -66,7 +66,9 @@ extension AppStore {
             routingOverrides: overrides,
             privilegedTUN: coreService.isPrivilegedRunning,
             disableTUN: !isStarted || !isTunEnabled,
-            unifiedDelay: unifiedDelay
+            unifiedDelay: unifiedDelay,
+            protocolOptimization: protocolOptimizationSettings,
+            performanceProfile: corePerformanceProfile
         )
         try Task.checkCancellation()
         if case let .failure(message) = await coreService.validateConfig(
@@ -157,7 +159,8 @@ extension AppStore {
                 controllerPort: controllerPort,
                 dnsListenPort: currentDNSListenPort,
                 controllerSecret: controllerSecret,
-                unifiedDelay: unifiedDelay
+                unifiedDelay: unifiedDelay,
+                protocolOptimization: protocolOptimizationSettings
             )
             reloadRequested = true
             let reloaded = try await apiService.reloadConfig(path: prepared.prepared.configURL.path, force: true)
@@ -255,7 +258,8 @@ extension AppStore {
                 controllerPort: controllerPort,
                 dnsListenPort: currentDNSListenPort,
                 controllerSecret: controllerSecret,
-                unifiedDelay: unifiedDelay
+                unifiedDelay: unifiedDelay,
+                protocolOptimization: protocolOptimizationSettings
             )
             reloadRequested = true
             let reloaded = try await apiService.reloadConfig(path: candidate.prepared.configURL.path, force: true)

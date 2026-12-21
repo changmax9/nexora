@@ -218,7 +218,9 @@ public struct RuntimeConfigurationPreparer: Sendable {
         routingOverrides: [RoutingOverride] = [],
         privilegedTUN: Bool = false,
         disableTUN: Bool = false,
-        unifiedDelay: Bool = false
+        unifiedDelay: Bool = false,
+        protocolOptimization: ProtocolOptimizationSettings = .standard,
+        performanceProfile: CorePerformanceProfile = .lightweight
     ) throws -> PreparedRuntimeConfiguration {
         let sourceYAML = try String(contentsOf: sourceURL, encoding: .utf8)
         guard let sourceNode = try Yams.compose(yaml: sourceYAML), sourceNode.mapping != nil else {
@@ -262,7 +264,9 @@ public struct RuntimeConfigurationPreparer: Sendable {
             vpnRuleTarget: vpnRuleTarget,
             privilegedTUN: privilegedTUN,
             disableTUN: disableTUN,
-            unifiedDelay: unifiedDelay
+            unifiedDelay: unifiedDelay,
+            protocolOptimization: protocolOptimization,
+            performanceProfile: performanceProfile
         )
     }
 
@@ -274,7 +278,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
         controllerPort: Int,
         dnsListenPort: Int?,
         controllerSecret: String? = nil,
-        unifiedDelay: Bool = false
+        unifiedDelay: Bool = false,
+        protocolOptimization: ProtocolOptimizationSettings = .standard
     ) throws -> PreparedRuntimeConfiguration {
         let sourceYAML = try String(contentsOf: sourceURL, encoding: .utf8)
         guard let sourceNode = try Yams.compose(yaml: sourceYAML), sourceNode.mapping != nil else {
@@ -297,7 +302,9 @@ public struct RuntimeConfigurationPreparer: Sendable {
             privilegedTUN: false,
             disableTUN: true,
             existingControllerSecret: controllerSecret,
-            unifiedDelay: unifiedDelay
+            unifiedDelay: unifiedDelay,
+            protocolOptimization: protocolOptimization,
+            performanceProfile: .lightweight
         )
     }
 
@@ -326,7 +333,9 @@ public struct RuntimeConfigurationPreparer: Sendable {
         privilegedTUN: Bool,
         disableTUN: Bool,
         existingControllerSecret: String? = nil,
-        unifiedDelay: Bool
+        unifiedDelay: Bool,
+        protocolOptimization: ProtocolOptimizationSettings,
+        performanceProfile: CorePerformanceProfile
     ) throws -> PreparedRuntimeConfiguration {
         let controllerSecret = existingControllerSecret ?? (UUID().uuidString + UUID().uuidString)
         let rewritten = try rewriteMapping(
@@ -339,7 +348,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
             routingOverrides: routingOverrides,
             vpnRuleTarget: vpnRuleTarget,
             disableTUN: disableTUN,
-            unifiedDelay: unifiedDelay
+            unifiedDelay: unifiedDelay,
+            protocolOptimization: protocolOptimization
         )
         let runtimeYAML: String
         let privilegedConfigurationData: Data?
@@ -348,7 +358,11 @@ public struct RuntimeConfigurationPreparer: Sendable {
         mapping.style = .block
         if privilegedTUN {
             let normalized = try TUNConfiguration.normalizedPair(from: mapping, secret: controllerSecret)
-            privilegedConfigurationData = Data(normalized.privilegedYAML.utf8)
+            let privilegedYAML = TUNConfiguration.embeddingPerformanceProfile(
+                performanceProfile,
+                in: normalized.privilegedYAML
+            )
+            privilegedConfigurationData = Data(privilegedYAML.utf8)
             runtimeYAML = normalized.redactedYAML
             effectiveSettings = try MihomoConfigurationInspector.inspect(node: .mapping(normalized.mapping))
         } else {
@@ -415,7 +429,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
         routingOverrides: [RoutingOverride],
         vpnRuleTarget: String?,
         disableTUN: Bool,
-        unifiedDelay: Bool
+        unifiedDelay: Bool,
+        protocolOptimization: ProtocolOptimizationSettings
     ) throws -> (mapping: Node.Mapping, ruleIndentation: String) {
         var configuration = Node.mapping(try TUNConfiguration.managedMapping(
             from: sourceNode,
@@ -456,6 +471,7 @@ public struct RuntimeConfigurationPreparer: Sendable {
         }
 
         _ = normalizeLegacyDNSPolicies(in: &configuration)
+        applyProtocolOptimizations(protocolOptimization, to: &configuration)
 
         // YAML's block and flow collections have the same meaning. Build the rule
         // list from parsed nodes so adding a rule never introduces a second key or
@@ -553,6 +569,96 @@ public struct RuntimeConfigurationPreparer: Sendable {
         }
         if changedDNS { configuration["dns"] = dns }
         return changedDNS
+    }
+
+    private func applyProtocolOptimizations(
+        _ optimization: ProtocolOptimizationSettings,
+        to configuration: inout Node
+    ) {
+        if optimization.enabled,
+           MihomoYAMLValue.value("disable-keep-alive", in: configuration)?.bool != true {
+            if MihomoYAMLValue.value("keep-alive-idle", in: configuration) == nil {
+                configuration["keep-alive-idle"] = Node(
+                    String(ProtocolOptimizationSettings.tcpKeepAliveIdle),
+                    Tag(.int)
+                )
+            }
+            if MihomoYAMLValue.value("keep-alive-interval", in: configuration) == nil {
+                configuration["keep-alive-interval"] = Node(
+                    String(ProtocolOptimizationSettings.tcpKeepAliveInterval),
+                    Tag(.int)
+                )
+            }
+        }
+
+        let overridesBandwidth = optimization.hysteriaBandwidth != .profileDefault
+        guard optimization.enabled || overridesBandwidth,
+              var proxies = MihomoYAMLValue.value("proxies", in: configuration)?.array(),
+              !proxies.isEmpty else {
+            return
+        }
+
+        var changed = false
+        for index in proxies.indices where proxies[index].mapping != nil {
+            let proxyType = MihomoYAMLValue.value("type", in: proxies[index])?.string?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            switch proxyType {
+            case "vless":
+                guard optimization.enabled else { continue }
+                if MihomoYAMLValue.value("udp", in: proxies[index])?.bool == true,
+                   MihomoYAMLValue.value("packet-encoding", in: proxies[index]) == nil {
+                    proxies[index]["packet-encoding"] = Node("xudp", Tag(.str))
+                    changed = true
+                }
+                let usesTLS = MihomoYAMLValue.value("tls", in: proxies[index])?.bool == true
+                    || MihomoYAMLValue.value("reality-opts", in: proxies[index]) != nil
+                if usesTLS, MihomoYAMLValue.value("client-fingerprint", in: proxies[index]) == nil {
+                    proxies[index]["client-fingerprint"] = Node("chrome", Tag(.str))
+                    changed = true
+                }
+            case "hysteria2":
+                if optimization.enabled {
+                    let windowDefaults: [(String, Int)] = [
+                        ("initial-stream-receive-window", ProtocolOptimizationSettings.hysteriaInitStreamWindow),
+                        ("max-stream-receive-window", ProtocolOptimizationSettings.hysteriaMaxStreamWindow),
+                        ("initial-connection-receive-window", ProtocolOptimizationSettings.hysteriaInitConnWindow),
+                        ("max-connection-receive-window", ProtocolOptimizationSettings.hysteriaMaxConnWindow),
+                    ]
+                    for (key, value) in windowDefaults where MihomoYAMLValue.value(key, in: proxies[index]) == nil {
+                        proxies[index][key] = Node(String(value), Tag(.int))
+                        changed = true
+                    }
+                    if MihomoYAMLValue.value("udp-mtu", in: proxies[index]) == nil {
+                        proxies[index]["udp-mtu"] = Node(
+                            String(ProtocolOptimizationSettings.hysteriaUDPMTU),
+                            Tag(.int)
+                        )
+                        changed = true
+                    }
+                    if MihomoYAMLValue.value("ports", in: proxies[index]) != nil,
+                       MihomoYAMLValue.value("hop-interval", in: proxies[index]) == nil {
+                        proxies[index]["hop-interval"] = Node(
+                            ProtocolOptimizationSettings.hysteriaHopInterval,
+                            Tag(.str),
+                            .singleQuoted
+                        )
+                        changed = true
+                    }
+                }
+                if let up = optimization.hysteriaBandwidth.up,
+                   let down = optimization.hysteriaBandwidth.down {
+                    proxies[index]["up"] = Node(up, Tag(.str))
+                    proxies[index]["down"] = Node(down, Tag(.str))
+                    changed = true
+                }
+            default:
+                continue
+            }
+        }
+        if changed {
+            configuration["proxies"] = Node(proxies, .implicit, .block)
+        }
     }
 
     private func removingLegacyLiteralDNSPolicies(_ node: Node, changed: inout Bool) -> Node {

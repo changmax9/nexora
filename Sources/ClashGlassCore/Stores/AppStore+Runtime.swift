@@ -270,6 +270,8 @@ extension AppStore {
             stagedTunEnabled = isTunEnabled
         }
         stopTrafficStream()
+        proxyPrewarmTask?.cancel()
+        proxyPrewarmTask = nil
         isStarted = false
         isCoreRunning = false
         coreStatus = .failed(message)
@@ -434,7 +436,9 @@ extension AppStore {
                 routingOverrides: routingOverrides,
                 privilegedTUN: wantsPrivilegedTUN,
                 disableTUN: !connecting || stagedTunEnabled == false,
-                unifiedDelay: unifiedDelay
+                unifiedDelay: unifiedDelay,
+                protocolOptimization: protocolOptimizationSettings,
+                performanceProfile: corePerformanceProfile
             )
             try Task.checkCancellation()
             applyPreparedRuntimeConfiguration(preparedRuntime)
@@ -449,7 +453,8 @@ extension AppStore {
             configPath: self.configPath,
             runtimeDirectoryURL: profileRepository.runtimeDirectoryURL,
             useTUN: wantsPrivilegedTUN,
-            privilegedConfigurationData: preparedRuntime.prepared.privilegedConfigurationData
+            privilegedConfigurationData: preparedRuntime.prepared.privilegedConfigurationData,
+            performanceProfile: corePerformanceProfile
         )
         coreStatus = coreService.status
         guard coreStatus == .starting else {
@@ -517,6 +522,8 @@ extension AppStore {
     func stopControllerOnly(userInitiated: Bool) async -> Bool {
         guard await restorePreviousSystemProxy() else { return false }
         runtimeGeneration += 1
+        proxyPrewarmTask?.cancel()
+        proxyPrewarmTask = nil
         stopTrafficStream()
         await coreService.stop(userInitiated: userInitiated)
         guard !coreService.isProcessRunning else {

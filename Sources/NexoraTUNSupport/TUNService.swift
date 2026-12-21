@@ -203,8 +203,47 @@ public enum TUNListeningPortInspector {
     }
 }
 
+public enum CorePerformanceProfile: String, CaseIterable, Codable, Equatable, Identifiable, Sendable {
+    case lightweight
+    case highThroughput
+
+    public var id: Self { self }
+
+    public var goMemoryLimit: String {
+        switch self {
+        case .lightweight:
+            "128MiB"
+        case .highThroughput:
+            "256MiB"
+        }
+    }
+
+    public var goGC: String {
+        switch self {
+        case .lightweight:
+            "50"
+        case .highThroughput:
+            "100"
+        }
+    }
+}
+
 public enum TUNConfiguration {
     public static let maximumSize = 8 * 1024 * 1024
+    public static let highThroughputDirective = "# nexora-performance: high-throughput\n"
+
+    public static func embeddingPerformanceProfile(_ profile: CorePerformanceProfile, in yaml: String) -> String {
+        guard profile == .highThroughput else { return yaml }
+        return highThroughputDirective + yaml
+    }
+
+    public static func requestedPerformanceProfile(in data: Data) -> CorePerformanceProfile {
+        let prefix = Data(highThroughputDirective.utf8)
+        guard data.count >= prefix.count, data.prefix(prefix.count) == prefix else {
+            return .lightweight
+        }
+        return .highThroughput
+    }
 
     public struct NormalizedPair {
         public let privilegedYAML: String

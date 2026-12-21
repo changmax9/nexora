@@ -1,3 +1,4 @@
+import NexoraTUNSupport
 import SwiftUI
 
 public struct AppSettingsView: View {
@@ -32,6 +33,7 @@ public struct AppSettingsView: View {
                 appearanceSettings
                 languageSettings
                 latencySettings
+                protocolOptimizationSettings
                 aboutSettings
             }
             .padding(PageSurfaceMetrics.horizontalInset)
@@ -542,6 +544,136 @@ public struct AppSettingsView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
             }
+        }
+    }
+
+    private var protocolOptimizationSettings: some View {
+        SettingsGroup(title: store.text(.protocolOptimizationSection), symbol: "bolt.horizontal") {
+            VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.text(.protocolOptimizationToggle))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(store.text(.protocolOptimizationHint))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    LiquidToggle(
+                        title: store.text(.protocolOptimizationToggle),
+                        isOn: store.protocolOptimizationEnabled
+                    ) {
+                        store.protocolOptimizationEnabled.toggle()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+
+                Divider().opacity(0.12)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 18) {
+                        hysteriaBandwidthLabel
+                        Spacer(minLength: 12)
+                        hysteriaBandwidthPicker
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        hysteriaBandwidthLabel
+                        hysteriaBandwidthPicker
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                Divider().opacity(0.12)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 18) {
+                        corePerformanceLabel
+                        Spacer(minLength: 12)
+                        corePerformancePicker
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        corePerformanceLabel
+                        corePerformancePicker
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+        }
+    }
+
+    private var hysteriaBandwidthLabel: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(store.text(.hysteriaBandwidthTitle))
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                if let rateSummary = store.hysteriaBandwidthPreset.rateSummary {
+                    Text(rateSummary)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text(store.text(.hysteriaBandwidthHint))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var hysteriaBandwidthPicker: some View {
+        PillSegment(
+            values: HysteriaBandwidthPreset.allCases,
+            selection: $store.hysteriaBandwidthPreset,
+            compact: true
+        ) { bandwidthPresetTitle($0) }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var corePerformanceLabel: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(store.text(.corePerformanceTitle))
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+            Text(store.text(.corePerformanceHint))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var corePerformancePicker: some View {
+        PillSegment(
+            values: CorePerformanceProfile.allCases,
+            selection: $store.corePerformanceProfile,
+            compact: true
+        ) { performanceProfileTitle($0) }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func bandwidthPresetTitle(_ preset: HysteriaBandwidthPreset) -> String {
+        switch preset {
+        case .profileDefault:
+            store.text(.hysteriaBandwidthProfile)
+        case .mobile:
+            store.text(.hysteriaBandwidthMobile)
+        case .balanced:
+            store.text(.hysteriaBandwidthBalanced)
+        case .gigabit:
+            store.text(.hysteriaBandwidthGigabit)
+        }
+    }
+
+    private func performanceProfileTitle(_ profile: CorePerformanceProfile) -> String {
+        switch profile {
+        case .lightweight:
+            store.text(.corePerformanceLightweight)
+        case .highThroughput:
+            store.text(.corePerformanceHighThroughput)
         }
     }
 

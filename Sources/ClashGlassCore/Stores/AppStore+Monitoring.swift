@@ -253,9 +253,85 @@ extension AppStore {
             if needsLiveTrafficStream {
                 startTrafficStream()
             }
+            scheduleActiveProxyPrewarm()
         }
         if transientErrorMessage == nil, previousTransientError != nil {
             transientErrorMessage = previousTransientError
+        }
+    }
+
+    func scheduleActiveProxyPrewarm() {
+        guard protocolOptimizationEnabled,
+              isStarted,
+              coreService.isProcessRunning,
+              !proxyGroups.isEmpty else {
+            return
+        }
+        proxyPrewarmTask?.cancel()
+        let expectedGeneration = runtimeGeneration
+        proxyPrewarmTask = Task { @MainActor [weak self] in
+            await self?.prewarmActiveProxyAfterRecovery(expectedGeneration: expectedGeneration)
+        }
+    }
+
+    private func prewarmActiveProxyAfterRecovery(expectedGeneration: Int) async {
+        guard protocolOptimizationEnabled,
+              isStarted,
+              coreService.isProcessRunning,
+              runtimeGeneration == expectedGeneration,
+              !Task.isCancelled else {
+            return
+        }
+        let groups = selectedProfileProxyGroups
+        guard let primaryGroup = MenuBarProxyResolver.resolve(
+            groups: groups,
+            mode: confirmedOutboundMode,
+            preferredName: menuBarPreferredGroupName
+        ),
+              let leafName = ProxySelectionResolver.selectedLeafNodeName(
+                  selectedGroupName: primaryGroup.name,
+                  groups: groups
+              ) else {
+            return
+        }
+        let builtInTargets: Set<String> = ["DIRECT", "REJECT", "PASS", "COMPATIBLE"]
+        guard !builtInTargets.contains(leafName.uppercased()) else { return }
+        let leafNode = groups.lazy
+            .flatMap(\.nodes)
+            .first { $0.name == leafName && !$0.isGroup }
+        guard let leafNode else { return }
+
+        let testURL = LatencyTestTargetResolver.testURL(
+            nodeName: leafName,
+            groups: groups,
+            settings: latencyTestSettings
+        )
+        let timeout = min(latencyTestTimeoutMilliseconds, 3_000)
+        let service = apiService
+        let rawLatency = await service.proxyDelay(
+            proxy: leafName,
+            url: testURL,
+            timeout: timeout,
+            provider: leafNode.providerName
+        )
+        guard !Task.isCancelled,
+              runtimeGeneration == expectedGeneration,
+              let validLatency = rawLatency.flatMap(LatencyTestSettings.validMeasuredDelay) else {
+            return
+        }
+        let measuredAt = nowProvider()
+        var updated = proxyGroups
+        var changed = false
+        for groupIndex in updated.indices {
+            for nodeIndex in updated[groupIndex].nodes.indices
+            where updated[groupIndex].nodes[nodeIndex].name == leafName && !updated[groupIndex].nodes[nodeIndex].isGroup {
+                updated[groupIndex].nodes[nodeIndex].latency = validLatency
+                updated[groupIndex].nodes[nodeIndex].latencyMeasuredAt = measuredAt
+                changed = true
+            }
+        }
+        if changed {
+            proxyGroups = updated
         }
     }
 

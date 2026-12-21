@@ -12,12 +12,15 @@ final class Runtime: @unchecked Sendable {
 
     // Keep the privileged child environment minimal and deterministic: never inherit
     // arbitrary environment variables from the daemon's parent process.
-    static func childEnvironment(homeDirectoryPath: String) -> [String: String] {
+    static func childEnvironment(
+        homeDirectoryPath: String,
+        profile: CorePerformanceProfile = .lightweight
+    ) -> [String: String] {
         [
             "PATH": privilegedPath,
             "HOME": homeDirectoryPath,
-            "GOMEMLIMIT": goMemoryLimit,
-            "GOGC": goGC,
+            "GOMEMLIMIT": profile.goMemoryLimit,
+            "GOGC": profile.goGC,
         ]
     }
 
@@ -104,6 +107,7 @@ final class Runtime: @unchecked Sendable {
             if hadRunningProcess { Self.flushSystemDNSCache() }
             exit(0)
         }
+        let performanceProfile = TUNConfiguration.requestedPerformanceProfile(in: data)
         let normalized: Data
         do {
             normalized = try TUNConfiguration.validateAtBoundary(data)
@@ -152,7 +156,7 @@ final class Runtime: @unchecked Sendable {
             let pipe = Pipe()
             child.executableURL = core
             child.arguments = ["-m", "-d", directory.path, "-f", config.path]
-            child.environment = Self.childEnvironment(homeDirectoryPath: directory.path)
+            child.environment = Self.childEnvironment(homeDirectoryPath: directory.path, profile: performanceProfile)
             child.standardOutput = pipe
             child.standardError = pipe
             pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in

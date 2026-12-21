@@ -1,4 +1,5 @@
 import NexoraRuntime
+import NexoraTUNSupport
 import Darwin
 import Foundation
 
@@ -18,22 +19,26 @@ public enum MihomoRuntimeEnvironment {
     public static let privilegedPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
     public static func ordinaryEnvironment(
-        base: [String: String] = ProcessInfo.processInfo.environment
+        base: [String: String] = ProcessInfo.processInfo.environment,
+        profile: CorePerformanceProfile = .lightweight
     ) -> [String: String] {
         var environment = base
-        environment["GOMEMLIMIT"] = goMemoryLimit
-        environment["GOGC"] = goGC
+        environment["GOMEMLIMIT"] = profile.goMemoryLimit
+        environment["GOGC"] = profile.goGC
         return environment
     }
 
     /// Minimal hardened environment for the privileged TUN helper child process.
     /// Never inherits arbitrary parent environment variables.
-    public static func privilegedEnvironment(homeDirectoryPath: String) -> [String: String] {
+    public static func privilegedEnvironment(
+        homeDirectoryPath: String,
+        profile: CorePerformanceProfile = .lightweight
+    ) -> [String: String] {
         [
             "PATH": privilegedPath,
             "HOME": homeDirectoryPath,
-            "GOMEMLIMIT": goMemoryLimit,
-            "GOGC": goGC,
+            "GOMEMLIMIT": profile.goMemoryLimit,
+            "GOGC": profile.goGC,
         ]
     }
 }
@@ -149,7 +154,8 @@ public final class MihomoCoreService {
         configPath: String,
         runtimeDirectoryURL: URL? = nil,
         useTUN: Bool = false,
-        privilegedConfigurationData: Data? = nil
+        privilegedConfigurationData: Data? = nil,
+        performanceProfile: CorePerformanceProfile = .lightweight
     ) async {
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
@@ -226,7 +232,7 @@ public final class MihomoCoreService {
             "-d", runtimeDirectoryURL.path,
             "-f", configPath,
         ]
-        process.environment = MihomoRuntimeEnvironment.ordinaryEnvironment()
+        process.environment = MihomoRuntimeEnvironment.ordinaryEnvironment(profile: performanceProfile)
         process.standardOutput = pipe
         process.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { handle in

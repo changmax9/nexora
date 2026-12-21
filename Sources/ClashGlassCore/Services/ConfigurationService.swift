@@ -1,4 +1,5 @@
 import Foundation
+import NexoraTUNSupport
 import Yams
 
 /// Only immutable settings and file locations cross back to the presentation actor.
@@ -70,23 +71,29 @@ actor ConfigurationService {
     }
 
     func prepare(sourceURL: URL, runtimeDirectoryURL: URL, routingOverrides: [RoutingOverride],
-                 privilegedTUN: Bool, disableTUN: Bool, unifiedDelay: Bool) throws -> Candidate {
+                 privilegedTUN: Bool, disableTUN: Bool, unifiedDelay: Bool,
+                 protocolOptimization: ProtocolOptimizationSettings = .standard,
+                 performanceProfile: CorePerformanceProfile = .lightweight) throws -> Candidate {
         try Task.checkCancellation()
         return try Candidate(preparer.prepare(
             sourceURL: sourceURL, runtimeDirectoryURL: runtimeDirectoryURL,
             routingOverrides: routingOverrides, privilegedTUN: privilegedTUN,
-            disableTUN: disableTUN, unifiedDelay: unifiedDelay
+            disableTUN: disableTUN, unifiedDelay: unifiedDelay,
+            protocolOptimization: protocolOptimization,
+            performanceProfile: performanceProfile
         ))
     }
 
     func prepareForHotReload(sourceURL: URL, runtimeDirectoryURL: URL, routingOverrides: [RoutingOverride],
                              mixedPort: Int, controllerPort: Int, dnsListenPort: Int?,
-                             controllerSecret: String?, unifiedDelay: Bool) throws -> Candidate {
+                             controllerSecret: String?, unifiedDelay: Bool,
+                             protocolOptimization: ProtocolOptimizationSettings = .standard) throws -> Candidate {
         try Task.checkCancellation()
         return try Candidate(preparer.prepareForHotReload(
             sourceURL: sourceURL, runtimeDirectoryURL: runtimeDirectoryURL, routingOverrides: routingOverrides,
             mixedPort: mixedPort, controllerPort: controllerPort, dnsListenPort: dnsListenPort,
-            controllerSecret: controllerSecret, unifiedDelay: unifiedDelay
+            controllerSecret: controllerSecret, unifiedDelay: unifiedDelay,
+            protocolOptimization: protocolOptimization
         ))
     }
 

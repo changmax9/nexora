@@ -1,5 +1,6 @@
 import Foundation
 import NexoraRuntime
+import NexoraTUNSupport
 import Observation
 import SwiftUI
 
@@ -201,6 +202,28 @@ public final class AppStore {
             userDefaults.set(unifiedDelay, forKey: "unifiedDelay")
         }
     }
+    public var protocolOptimizationEnabled = true {
+        didSet {
+            userDefaults.set(protocolOptimizationEnabled, forKey: "protocolOptimizationEnabled")
+        }
+    }
+    public var hysteriaBandwidthPreset: HysteriaBandwidthPreset = .profileDefault {
+        didSet {
+            userDefaults.set(hysteriaBandwidthPreset.rawValue, forKey: "hysteriaBandwidthPreset")
+        }
+    }
+    public var corePerformanceProfile: CorePerformanceProfile = .lightweight {
+        didSet {
+            userDefaults.set(corePerformanceProfile.rawValue, forKey: "corePerformanceProfile")
+        }
+    }
+    var protocolOptimizationSettings: ProtocolOptimizationSettings {
+        ProtocolOptimizationSettings(
+            enabled: protocolOptimizationEnabled,
+            hysteriaBandwidth: hysteriaBandwidthPreset
+        )
+    }
+    @ObservationIgnored var proxyPrewarmTask: Task<Void, Never>?
     public var autoConnectOnLaunch = false {
         didSet {
             userDefaults.set(autoConnectOnLaunch, forKey: "autoConnectOnLaunch")
@@ -425,6 +448,7 @@ public final class AppStore {
         primaryNetworkDebounceTask?.cancel()
         wifiAutomationDebounceTask?.cancel()
         runtimeMonitorTask?.cancel()
+        proxyPrewarmTask?.cancel()
     }
 
     public internal(set) var profileValidationStates: [ManagedProfile.ID: ProfileValidationState] = [:]
@@ -524,6 +548,15 @@ public final class AppStore {
             )
         }
         unifiedDelay = userDefaults.bool(forKey: "unifiedDelay")
+        if userDefaults.object(forKey: "protocolOptimizationEnabled") != nil {
+            protocolOptimizationEnabled = userDefaults.bool(forKey: "protocolOptimizationEnabled")
+        }
+        hysteriaBandwidthPreset = HysteriaBandwidthPreset(
+            rawValue: userDefaults.string(forKey: "hysteriaBandwidthPreset") ?? ""
+        ) ?? .profileDefault
+        corePerformanceProfile = CorePerformanceProfile(
+            rawValue: userDefaults.string(forKey: "corePerformanceProfile") ?? ""
+        ) ?? .lightweight
         autoConnectOnLaunch = userDefaults.bool(forKey: "autoConnectOnLaunch")
         hideDockIconWhenClosed = userDefaults.bool(forKey: "hideDockIconWhenClosed")
         if userDefaults.object(forKey: "automaticallyInstallUpdates") != nil {
