@@ -220,7 +220,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
         disableTUN: Bool = false,
         unifiedDelay: Bool = false,
         protocolOptimization: ProtocolOptimizationSettings = .standard,
-        performanceProfile: CorePerformanceProfile = .lightweight
+        performanceProfile: CorePerformanceProfile = .lightweight,
+        allowInsecureTrojan: Bool = false
     ) throws -> PreparedRuntimeConfiguration {
         let sourceYAML = try String(contentsOf: sourceURL, encoding: .utf8)
         guard let sourceNode = try Yams.compose(yaml: sourceYAML), sourceNode.mapping != nil else {
@@ -266,7 +267,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
             disableTUN: disableTUN,
             unifiedDelay: unifiedDelay,
             protocolOptimization: protocolOptimization,
-            performanceProfile: performanceProfile
+            performanceProfile: performanceProfile,
+            allowInsecureTrojan: allowInsecureTrojan
         )
     }
 
@@ -304,7 +306,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
             existingControllerSecret: controllerSecret,
             unifiedDelay: unifiedDelay,
             protocolOptimization: protocolOptimization,
-            performanceProfile: .lightweight
+            performanceProfile: .lightweight,
+            allowInsecureTrojan: false
         )
     }
 
@@ -335,7 +338,8 @@ public struct RuntimeConfigurationPreparer: Sendable {
         existingControllerSecret: String? = nil,
         unifiedDelay: Bool,
         protocolOptimization: ProtocolOptimizationSettings,
-        performanceProfile: CorePerformanceProfile
+        performanceProfile: CorePerformanceProfile,
+        allowInsecureTrojan: Bool
     ) throws -> PreparedRuntimeConfiguration {
         let controllerSecret = existingControllerSecret ?? (UUID().uuidString + UUID().uuidString)
         let rewritten = try rewriteMapping(
@@ -358,8 +362,9 @@ public struct RuntimeConfigurationPreparer: Sendable {
         mapping.style = .block
         if privilegedTUN {
             let normalized = try TUNConfiguration.normalizedPair(from: mapping, secret: controllerSecret)
-            let privilegedYAML = TUNConfiguration.embeddingPerformanceProfile(
-                performanceProfile,
+            let privilegedYAML = TUNConfiguration.embeddingDirectives(
+                performanceProfile: performanceProfile,
+                allowInsecureTrojan: allowInsecureTrojan,
                 in: normalized.privilegedYAML
             )
             privilegedConfigurationData = Data(privilegedYAML.utf8)

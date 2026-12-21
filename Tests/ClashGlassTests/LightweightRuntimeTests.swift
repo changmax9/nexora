@@ -47,7 +47,7 @@ struct LightweightRuntimeTests {
         )
         #expect(helperSource.contains("static let goMemoryLimit = \"\(MihomoRuntimeEnvironment.goMemoryLimit)\""))
         #expect(helperSource.contains("static let goGC = \"\(MihomoRuntimeEnvironment.goGC)\""))
-        #expect(helperSource.contains("child.environment = Self.childEnvironment(homeDirectoryPath: directory.path, profile: performanceProfile)"))
+        #expect(helperSource.contains("allowInsecureTrojan: directives.allowInsecureTrojan"))
         #expect(!helperSource.contains("ProcessInfo.processInfo.environment"))
     }
 
@@ -86,6 +86,44 @@ struct LightweightRuntimeTests {
         let validatedText = String(decoding: validated, as: UTF8.self)
         #expect(!validatedText.contains("nexora-performance"))
         #expect(TUNConfiguration.requestedPerformanceProfile(in: validated) == .lightweight)
+
+        // Opt-in insecure Trojan directive stays strictly gated and strips inherited env when off.
+        let stripped = MihomoRuntimeEnvironment.ordinaryEnvironment(
+            base: ["PATH": "/usr/bin:/bin", "NEXORA_ALLOW_INSECURE_TROJAN": "1"],
+            profile: .lightweight,
+            allowInsecureTrojan: false
+        )
+        #expect(stripped["NEXORA_ALLOW_INSECURE_TROJAN"] == nil)
+
+        let allowedOrdinary = MihomoRuntimeEnvironment.ordinaryEnvironment(
+            base: ["PATH": "/usr/bin:/bin"],
+            profile: .highThroughput,
+            allowInsecureTrojan: true
+        )
+        #expect(allowedOrdinary["NEXORA_ALLOW_INSECURE_TROJAN"] == "1")
+        #expect(allowedOrdinary["GOMEMLIMIT"] == "256MiB")
+
+        let allowedPrivileged = MihomoRuntimeEnvironment.privilegedEnvironment(
+            homeDirectoryPath: "/var/run/nexora-tun-fixture",
+            profile: .highThroughput,
+            allowInsecureTrojan: true
+        )
+        #expect(Set(allowedPrivileged.keys) == Set(["PATH", "HOME", "GOMEMLIMIT", "GOGC", "NEXORA_ALLOW_INSECURE_TROJAN"]))
+        #expect(allowedPrivileged["NEXORA_ALLOW_INSECURE_TROJAN"] == "1")
+
+        let combined = TUNConfiguration.embeddingDirectives(
+            performanceProfile: .highThroughput,
+            allowInsecureTrojan: true,
+            in: baseYAML
+        )
+        let parsed = TUNConfiguration.parseDirectives(in: Data(combined.utf8))
+        #expect(parsed.performanceProfile == .highThroughput)
+        #expect(parsed.allowInsecureTrojan)
+        let reversed = TUNConfiguration.insecureTrojanDirective + TUNConfiguration.highThroughputDirective + baseYAML
+        #expect(TUNConfiguration.parseDirectives(in: Data(reversed.utf8)) == (.highThroughput, true))
+        let validatedCombined = try TUNConfiguration.validateAtBoundary(Data(combined.utf8))
+        #expect(!String(decoding: validatedCombined, as: UTF8.self).contains("nexora-allow-insecure-trojan"))
+        #expect(!TUNConfiguration.requestedAllowInsecureTrojan(in: validatedCombined))
     }
 
     @MainActor

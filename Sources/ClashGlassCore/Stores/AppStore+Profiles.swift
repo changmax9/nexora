@@ -44,6 +44,7 @@ extension AppStore {
         }
         let activated = await activateManagedProfile(profile)
         profileValidationStates[profile.id] = .valid()
+        await refreshInsecureTrojanProfileFlags()
         return activated
     }
 
@@ -119,6 +120,11 @@ extension AppStore {
                     proxyGroups = []
                     applySource(source)
                 }
+            }
+            if source.settings.hasInsecureTrojanSkipCertVerify {
+                insecureTrojanProfileIDs.insert(id)
+            } else {
+                insecureTrojanProfileIDs.remove(id)
             }
             profileValidationStates[id] = .valid()
             if download.trafficUsage != nil {
@@ -260,6 +266,7 @@ extension AppStore {
             try? routingOverrideRepository.removeProfile(id)
             try? proxySelectionRepository.removeProfile(id)
             profileValidationStates.removeValue(forKey: id)
+            insecureTrojanProfileIDs.remove(id)
             subscriptions.remove(id)
             reloadManagedProfiles()
             reloadRoutingOverrides()
@@ -455,6 +462,12 @@ extension AppStore {
         }
     }
 
+    func refreshInsecureTrojanProfileFlags() async {
+        let flagged = await configuration.insecureTrojanProfileIDs(managedProfiles)
+        let managedIDs = Set(managedProfiles.map(\.id))
+        insecureTrojanProfileIDs = flagged.intersection(managedIDs)
+    }
+
     func reloadManagedProfiles() {
         do {
             managedProfiles = try registeredProfiles()
@@ -462,6 +475,9 @@ extension AppStore {
             let managedProfileIDs = Set(managedProfiles.map(\.id))
             profileValidationStates = profileValidationStates.filter {
                 managedProfileIDs.contains($0.key)
+            }
+            insecureTrojanProfileIDs = insecureTrojanProfileIDs.filter {
+                managedProfileIDs.contains($0)
             }
             if let selectedManagedProfile {
                 selectedProfile = selectedManagedProfile.name

@@ -1,0 +1,14 @@
+<h3>Trojan 证书校验显式开关与提示</h3>
+<ul>
+  <li>新增「设置 → 协议与性能 → 允许 Trojan 跳过证书验证（不安全）」开关（<strong>默认关闭</strong>）：默认仍强制校验 Trojan TLS 证书，仅在用户显式开启后才遵循配置中的 <code>skip-cert-verify: true</code>，同时覆盖普通代理模式与特权 TUN 助手（通过严格前缀指令传递，不透传任意环境变量）。</li>
+  <li>在普通模式下若未开启该开关，Nexora 也会主动清除父环境可能残留的 <code>NEXORA_ALLOW_INSECURE_TROJAN</code> 变量，防止意外绕过证书校验。</li>
+  <li>内置 Mihomo 内核更新至 <code>v1.19.35-nexora.2</code>（保留 Go 1.27.5 与最新安全依赖补丁），并在「配置」页面对含 Trojan <code>skip-cert-verify: true</code> 的配置直接展示醒目提醒，说明当前是强制校验还是已跳过校验。</li>
+</ul>
+<h3>Opt-In Insecure Trojan Toggle &amp; Profile Warning</h3>
+<ul>
+  <li>Added an opt-in <strong>Settings → Protocol &amp; Performance → Allow Insecure Trojan (Skip Cert Verify)</strong> toggle (<strong>off by default</strong>): Trojan TLS certificate verification remains enforced unless explicitly enabled, honoring <code>skip-cert-verify: true</code> in both ordinary and privileged TUN runtimes via a strict directive prefix without leaking parent environment variables.</li>
+  <li>When disabled in ordinary mode, Nexora also strips any inherited <code>NEXORA_ALLOW_INSECURE_TROJAN</code> variable so TLS verification cannot be bypassed accidentally.</li>
+  <li>Updated the bundled Mihomo core to <code>v1.19.35-nexora.2</code> (retaining Go 1.27.5 and hardened dependency pins) and added warnings on Profiles cards whenever a profile contains Trojan <code>skip-cert-verify: true</code>.</li>
+</ul>
+<p>适用于配备 Apple 芯片、运行 macOS 15 或更高版本的 Mac。社区版使用 Apple Development 证书签名，未经 Apple 公证。</p>
+<p>For Apple Silicon Macs running macOS 15 or later. The community build uses an Apple Development certificate and has not been notarized by Apple.</p>

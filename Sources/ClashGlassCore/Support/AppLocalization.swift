@@ -41,6 +41,10 @@ public enum AppString: String, CaseIterable, Sendable {
     case corePerformanceHint
     case corePerformanceLightweight
     case corePerformanceHighThroughput
+    case allowInsecureTrojanTitle
+    case allowInsecureTrojanHint
+    case profileInsecureTrojanIgnored
+    case profileInsecureTrojanAllowed
     case startup
     case launchAtLogin
     case autoConnectOnLaunch
@@ -639,6 +643,10 @@ enum AppLocalization {
             .corePerformanceHint: "High Throughput raises Go memory limits (256 MiB) to reduce GC pauses on high-speed Hysteria2 and TUN links. Takes effect on next reconnect.",
             .corePerformanceLightweight: "Lightweight",
             .corePerformanceHighThroughput: "High Throughput",
+            .allowInsecureTrojanTitle: "Allow Insecure Trojan (Skip Cert Verify)",
+            .allowInsecureTrojanHint: "Honors skip-cert-verify: true for Trojan nodes instead of enforcing TLS verification. Disabling verification risks interception. Takes effect on next reconnect.",
+            .profileInsecureTrojanIgnored: "Trojan skip-cert-verify: true (verification enforced)",
+            .profileInsecureTrojanAllowed: "Trojan skip-cert-verify: true (verification skipped)",
             .startup: "Startup",
             .launchAtLogin: "Launch at Login",
             .autoConnectOnLaunch: "Auto-Connect on Launch",
@@ -988,6 +996,10 @@ enum AppLocalization {
             .corePerformanceHint: "高吞吐模式放宽 Go 内存上限（256 MiB），减少 Hysteria2 高速传输与 TUN 模式下的 GC 抖动，下次重连后生效。",
             .corePerformanceLightweight: "轻量",
             .corePerformanceHighThroughput: "高吞吐",
+            .allowInsecureTrojanTitle: "允许 Trojan 跳过证书验证（不安全）",
+            .allowInsecureTrojanHint: "开启后允许 Trojan 按配置中的 skip-cert-verify: true 跳过 TLS 证书校验（存在中间人风险）。仅建议在伪装 SNI 无法修正时临时开启，下次重连后生效。",
+            .profileInsecureTrojanIgnored: "含 Trojan skip-cert-verify: true（当前强制校验证书）",
+            .profileInsecureTrojanAllowed: "含 Trojan skip-cert-verify: true（已跳过证书校验）",
             .startup: "启动",
             .launchAtLogin: "开机自动启动",
             .autoConnectOnLaunch: "启动时自动连接",
@@ -1302,6 +1314,10 @@ enum AppLocalization {
             .corePerformanceHint: "高吞吐模式放寬 Go 記憶體上限（256 MiB），減少 Hysteria2 高速傳輸與 TUN 模式下的 GC 抖動，下次重連後生效。",
             .corePerformanceLightweight: "輕量",
             .corePerformanceHighThroughput: "高吞吐",
+            .allowInsecureTrojanTitle: "允許 Trojan 略過憑證驗證（不安全）",
+            .allowInsecureTrojanHint: "開啟後允許 Trojan 依設定中的 skip-cert-verify: true 略過 TLS 憑證驗證（存在中間人風險）。僅建議在偽裝 SNI 無法修正時暫時開啟，下次重連後生效。",
+            .profileInsecureTrojanIgnored: "含 Trojan skip-cert-verify: true（目前強制驗證憑證）",
+            .profileInsecureTrojanAllowed: "含 Trojan skip-cert-verify: true（已略過憑證驗證）",
             .startup: "啟動",
             .launchAtLogin: "開機自動啟動",
             .autoConnectOnLaunch: "啟動時自動連線",
@@ -1616,6 +1632,10 @@ enum AppLocalization {
             .corePerformanceHint: "高スループットでは Go のメモリ上限（256 MiB）を引き上げ、高速な Hysteria2 と TUN 通信時の GC 停止を抑えます。次回の再接続時に反映されます。",
             .corePerformanceLightweight: "軽量",
             .corePerformanceHighThroughput: "高スループット",
+            .allowInsecureTrojanTitle: "Trojan の証明書検証スキップを許可（非推奨）",
+            .allowInsecureTrojanHint: "有効にすると Trojan ノードで skip-cert-verify: true を尊重し TLS 検証を省略します（中間者攻撃のリスクがあります）。次回の再接続時に反映されます。",
+            .profileInsecureTrojanIgnored: "Trojan skip-cert-verify: true（現在は検証を強制）",
+            .profileInsecureTrojanAllowed: "Trojan skip-cert-verify: true（検証スキップ中）",
             .startup: "起動",
             .launchAtLogin: "ログイン時に起動",
             .autoConnectOnLaunch: "起動時に自動接続",
@@ -1930,6 +1950,10 @@ enum AppLocalization {
             .corePerformanceHint: "Haut débit relève la limite mémoire Go (256 MiB) pour réduire les pauses GC sur les liaisons Hysteria2 et TUN rapides. S’applique à la prochaine reconnexion.",
             .corePerformanceLightweight: "Léger",
             .corePerformanceHighThroughput: "Haut débit",
+            .allowInsecureTrojanTitle: "Autoriser Trojan non sécurisé (ignorer le certificat)",
+            .allowInsecureTrojanHint: "Respecte skip-cert-verify: true pour les nœuds Trojan au lieu d’imposer la vérification TLS (risque d’interception). S’applique à la prochaine reconnexion.",
+            .profileInsecureTrojanIgnored: "Trojan skip-cert-verify: true (vérification imposée)",
+            .profileInsecureTrojanAllowed: "Trojan skip-cert-verify: true (vérification ignorée)",
             .startup: "Démarrage",
             .launchAtLogin: "Lancer à l’ouverture de session",
             .autoConnectOnLaunch: "Connexion automatique au lancement",
@@ -2248,6 +2272,10 @@ enum AppLocalization {
             .corePerformanceHint: "Высокая пропускная способность повышает лимит памяти Go (256 МиБ), уменьшая паузы GC на быстрых каналах Hysteria2 и TUN. Применится при следующем переподключении.",
             .corePerformanceLightweight: "Лёгкий",
             .corePerformanceHighThroughput: "Максимум",
+            .allowInsecureTrojanTitle: "Разрешить небезопасный Trojan (без проверки сертификата)",
+            .allowInsecureTrojanHint: "Учитывает skip-cert-verify: true для узлов Trojan вместо строгой проверки TLS (риск перехвата трафика). Применится при следующем переподключении.",
+            .profileInsecureTrojanIgnored: "Trojan skip-cert-verify: true (проверка включена)",
+            .profileInsecureTrojanAllowed: "Trojan skip-cert-verify: true (проверка пропущена)",
             .startup: "Запуск",
             .launchAtLogin: "Запускать при входе в систему",
             .autoConnectOnLaunch: "Автоподключение при запуске",
@@ -2566,6 +2594,10 @@ enum AppLocalization {
             .corePerformanceHint: "Alto rendimiento eleva el límite de memoria de Go (256 MiB) para reducir pausas de GC en enlaces Hysteria2 y TUN rápidos. Se aplica al reconectar.",
             .corePerformanceLightweight: "Ligero",
             .corePerformanceHighThroughput: "Alto rendimiento",
+            .allowInsecureTrojanTitle: "Permitir Trojan inseguro (omitir certificado)",
+            .allowInsecureTrojanHint: "Respeta skip-cert-verify: true en nodos Trojan en lugar de exigir verificación TLS (riesgo de interceptación). Se aplica al reconectar.",
+            .profileInsecureTrojanIgnored: "Trojan skip-cert-verify: true (verificación activa)",
+            .profileInsecureTrojanAllowed: "Trojan skip-cert-verify: true (verificación omitida)",
             .startup: "Inicio",
             .launchAtLogin: "Abrir al iniciar sesión",
             .autoConnectOnLaunch: "Conectar automáticamente al abrir",
@@ -2884,6 +2916,10 @@ enum AppLocalization {
             .corePerformanceHint: "Alto débito aumenta o limite de memória Go (256 MiB) para reduzir pausas GC em ligações Hysteria2 e TUN rápidas. Aplica-se na próxima reconexão.",
             .corePerformanceLightweight: "Leve",
             .corePerformanceHighThroughput: "Alto débito",
+            .allowInsecureTrojanTitle: "Permitir Trojan inseguro (ignorar certificado)",
+            .allowInsecureTrojanHint: "Respeita skip-cert-verify: true em nós Trojan em vez de impor verificação TLS (risco de interceção). Aplica-se na próxima reconexão.",
+            .profileInsecureTrojanIgnored: "Trojan skip-cert-verify: true (verificação ativa)",
+            .profileInsecureTrojanAllowed: "Trojan skip-cert-verify: true (verificação ignorada)",
             .startup: "Arranque",
             .launchAtLogin: "Iniciar com a sessão",
             .autoConnectOnLaunch: "Ligar automaticamente ao abrir",

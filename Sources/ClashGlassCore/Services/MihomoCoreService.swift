@@ -20,11 +20,17 @@ public enum MihomoRuntimeEnvironment {
 
     public static func ordinaryEnvironment(
         base: [String: String] = ProcessInfo.processInfo.environment,
-        profile: CorePerformanceProfile = .lightweight
+        profile: CorePerformanceProfile = .lightweight,
+        allowInsecureTrojan: Bool = false
     ) -> [String: String] {
         var environment = base
         environment["GOMEMLIMIT"] = profile.goMemoryLimit
         environment["GOGC"] = profile.goGC
+        if allowInsecureTrojan {
+            environment["NEXORA_ALLOW_INSECURE_TROJAN"] = "1"
+        } else {
+            environment.removeValue(forKey: "NEXORA_ALLOW_INSECURE_TROJAN")
+        }
         return environment
     }
 
@@ -32,14 +38,19 @@ public enum MihomoRuntimeEnvironment {
     /// Never inherits arbitrary parent environment variables.
     public static func privilegedEnvironment(
         homeDirectoryPath: String,
-        profile: CorePerformanceProfile = .lightweight
+        profile: CorePerformanceProfile = .lightweight,
+        allowInsecureTrojan: Bool = false
     ) -> [String: String] {
-        [
+        var environment = [
             "PATH": privilegedPath,
             "HOME": homeDirectoryPath,
             "GOMEMLIMIT": profile.goMemoryLimit,
             "GOGC": profile.goGC,
         ]
+        if allowInsecureTrojan {
+            environment["NEXORA_ALLOW_INSECURE_TROJAN"] = "1"
+        }
+        return environment
     }
 }
 
@@ -155,7 +166,8 @@ public final class MihomoCoreService {
         runtimeDirectoryURL: URL? = nil,
         useTUN: Bool = false,
         privilegedConfigurationData: Data? = nil,
-        performanceProfile: CorePerformanceProfile = .lightweight
+        performanceProfile: CorePerformanceProfile = .lightweight,
+        allowInsecureTrojan: Bool = false
     ) async {
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
@@ -232,7 +244,10 @@ public final class MihomoCoreService {
             "-d", runtimeDirectoryURL.path,
             "-f", configPath,
         ]
-        process.environment = MihomoRuntimeEnvironment.ordinaryEnvironment(profile: performanceProfile)
+        process.environment = MihomoRuntimeEnvironment.ordinaryEnvironment(
+            profile: performanceProfile,
+            allowInsecureTrojan: allowInsecureTrojan
+        )
         process.standardOutput = pipe
         process.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { handle in

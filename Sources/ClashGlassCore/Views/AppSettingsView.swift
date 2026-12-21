@@ -603,6 +603,29 @@ public struct AppSettingsView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
+
+                Divider().opacity(0.12)
+
+                HStack(alignment: .center, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.text(.allowInsecureTrojanTitle))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(store.allowInsecureTrojan ? Color.orange : Color.primary)
+                        Text(store.text(.allowInsecureTrojanHint))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    LiquidToggle(
+                        title: store.text(.allowInsecureTrojanTitle),
+                        isOn: store.allowInsecureTrojan
+                    ) {
+                        store.allowInsecureTrojan.toggle()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
             }
         }
     }

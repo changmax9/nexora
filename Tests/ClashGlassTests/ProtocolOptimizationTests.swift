@@ -287,10 +287,12 @@ struct ProtocolOptimizationTests {
         #expect(store.protocolOptimizationEnabled)
         #expect(store.hysteriaBandwidthPreset == .profileDefault)
         #expect(store.corePerformanceProfile == .lightweight)
+        #expect(!store.allowInsecureTrojan)
 
         store.protocolOptimizationEnabled = false
         store.hysteriaBandwidthPreset = .mobile
         store.corePerformanceProfile = .highThroughput
+        store.allowInsecureTrojan = true
 
         let reloaded = AppStore(
             coreService: MihomoCoreService(coreBinaryURL: nil, privilegedTUN: nil),
@@ -300,6 +302,28 @@ struct ProtocolOptimizationTests {
         #expect(!reloaded.protocolOptimizationEnabled)
         #expect(reloaded.hysteriaBandwidthPreset == .mobile)
         #expect(reloaded.corePerformanceProfile == .highThroughput)
+        #expect(reloaded.allowInsecureTrojan)
+    }
+
+    @Test func inspectorFlagsOnlyTrojanNodesWithSkipCertVerifyTrue() throws {
+        let insecureYAML = """
+        mixed-port: 7890
+        proxies:
+          - { name: InsecureTrojan, type: trojan, server: 198.51.100.10, port: 443, password: pw, sni: decoy.example.test, skip-cert-verify: true }
+        rules:
+          - MATCH,DIRECT
+        """
+        #expect(try MihomoConfigurationInspector.inspect(yaml: insecureYAML).hasInsecureTrojanSkipCertVerify)
+
+        let safeYAML = """
+        mixed-port: 7890
+        proxies:
+          - { name: SafeTrojan, type: trojan, server: 198.51.100.10, port: 443, password: pw, skip-cert-verify: false }
+          - { name: OtherProto, type: vmess, server: 198.51.100.11, port: 443, uuid: 11111111-1111-4111-8111-111111111111, alterId: 0, cipher: auto, tls: true, skip-cert-verify: true }
+        rules:
+          - MATCH,DIRECT
+        """
+        #expect(try !MihomoConfigurationInspector.inspect(yaml: safeYAML).hasInsecureTrojanSkipCertVerify)
     }
 
     @MainActor
@@ -480,6 +504,7 @@ private struct PrewarmRecoveryFixture {
     }
 
     func cleanUp() {
+        _ = store.shutdownForApplicationTermination()
         core.stopImmediately()
         session.invalidateAndCancel()
         _ = PrewarmURLProtocol.boxes.withLock { $0.removeValue(forKey: controller.id) }

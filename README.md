@@ -22,7 +22,7 @@ TUN state through Mihomo's controller API.
 - Local YAML profile import, validation, selection, rename, and removal
 - In-place updates for individual subscriptions or all saved subscriptions
 - Rule, Global, and Direct outbound modes
-- VLESS & Hysteria2 runtime optimization (XUDP, per-proxy TLS fingerprint, high-BDP QUIC windows, randomized port hopping, NAT keep-alive), Hysteria2 Brutal bandwidth presets, selectable core memory profiles (128/256 MiB), and silent post-wake active-node pre-warming
+- VLESS & Hysteria2 runtime optimization (XUDP, per-proxy TLS fingerprint, high-BDP QUIC windows, randomized port hopping, NAT keep-alive), Hysteria2 Brutal bandwidth presets, selectable core memory profiles (128/256 MiB), opt-in insecure Trojan toggle (off by default), and silent post-wake active-node pre-warming
 - Per-profile routing overrides
 - Proxy latency testing (all nodes or single node), latency sorting, and live traffic charts
 - **Connections → By app** groups active connections by their source application. Expand an app to inspect hosts, rules and proxy chains. Totals follow the current search and update as connections open or close.
@@ -76,11 +76,11 @@ Build the community DMG locally with an Apple signing identity. This keeps the
 app, Mihomo, and the TUN helper signed by the same team:
 
 ```bash
-CODE_SIGN_IDENTITY="Apple Development: ..." ./script/package_release.sh 1.3.1 --community
+CODE_SIGN_IDENTITY="Apple Development: ..." ./script/package_release.sh 1.3.2 --community
 ```
 
 Build from a clean commit. Stage the DMG, its matching
-`Nexora-1.3.1.manifest.json`, and a source archive in a draft GitHub Release.
+`Nexora-1.3.2.manifest.json`, and a source archive in a draft GitHub Release.
 Point the tag at that commit. The manual Release workflow compares the mounted
 app, DMG digest, build inputs, dependency lock, core patch and GeoData with
 the manifest. It then signs the DMG with Sparkle's EdDSA key,

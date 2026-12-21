@@ -79,6 +79,8 @@ struct ProfilesView: View {
                                     language: store.language,
                                     refreshFailed: store.profileTrafficRefreshFailures.contains(profile.id),
                                     isUpdatingSubscription: store.updatingSubscriptionProfileIDs.contains(profile.id),
+                                    usesInsecureTrojan: store.insecureTrojanProfileIDs.contains(profile.id),
+                                    allowInsecureTrojan: store.allowInsecureTrojan,
                                     select: {
                                         guard profile.id != store.selectedManagedProfileID,
                                               !store.isRuntimeTransitioning else { return }
@@ -207,6 +209,8 @@ private struct ManagedProfileCard: View {
     let language: AppLanguage
     let refreshFailed: Bool
     let isUpdatingSubscription: Bool
+    let usesInsecureTrojan: Bool
+    let allowInsecureTrojan: Bool
     let select: () -> Void
     let updateSubscription: (() -> Void)?
     let validate: () -> Void
@@ -250,6 +254,16 @@ private struct ManagedProfileCard: View {
                         language: language,
                         palette: palette
                     )
+                    if usesInsecureTrojan {
+                        Label(
+                            language.text(allowInsecureTrojan ? .profileInsecureTrojanAllowed : .profileInsecureTrojanIgnored),
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(profile.importedAt, style: .relative)
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .foregroundStyle(palette.tertiaryText)

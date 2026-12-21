@@ -14,14 +14,19 @@ final class Runtime: @unchecked Sendable {
     // arbitrary environment variables from the daemon's parent process.
     static func childEnvironment(
         homeDirectoryPath: String,
-        profile: CorePerformanceProfile = .lightweight
+        profile: CorePerformanceProfile = .lightweight,
+        allowInsecureTrojan: Bool = false
     ) -> [String: String] {
-        [
+        var environment = [
             "PATH": privilegedPath,
             "HOME": homeDirectoryPath,
             "GOMEMLIMIT": profile.goMemoryLimit,
             "GOGC": profile.goGC,
         ]
+        if allowInsecureTrojan {
+            environment["NEXORA_ALLOW_INSECURE_TROJAN"] = "1"
+        }
+        return environment
     }
 
     let queue = DispatchQueue(label: "com.maxchang.Nexora.TUNHelper.runtime")
@@ -107,7 +112,7 @@ final class Runtime: @unchecked Sendable {
             if hadRunningProcess { Self.flushSystemDNSCache() }
             exit(0)
         }
-        let performanceProfile = TUNConfiguration.requestedPerformanceProfile(in: data)
+        let directives = TUNConfiguration.parseDirectives(in: data)
         let normalized: Data
         do {
             normalized = try TUNConfiguration.validateAtBoundary(data)
@@ -156,7 +161,11 @@ final class Runtime: @unchecked Sendable {
             let pipe = Pipe()
             child.executableURL = core
             child.arguments = ["-m", "-d", directory.path, "-f", config.path]
-            child.environment = Self.childEnvironment(homeDirectoryPath: directory.path, profile: performanceProfile)
+            child.environment = Self.childEnvironment(
+                homeDirectoryPath: directory.path,
+                profile: directives.performanceProfile,
+                allowInsecureTrojan: directives.allowInsecureTrojan
+            )
             child.standardOutput = pipe
             child.standardError = pipe
             pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in

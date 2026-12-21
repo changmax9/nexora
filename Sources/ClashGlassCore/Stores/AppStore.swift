@@ -217,6 +217,12 @@ public final class AppStore {
             userDefaults.set(corePerformanceProfile.rawValue, forKey: "corePerformanceProfile")
         }
     }
+    public var allowInsecureTrojan = false {
+        didSet {
+            userDefaults.set(allowInsecureTrojan, forKey: "allowInsecureTrojan")
+        }
+    }
+    public internal(set) var insecureTrojanProfileIDs: Set<ManagedProfile.ID> = []
     var protocolOptimizationSettings: ProtocolOptimizationSettings {
         ProtocolOptimizationSettings(
             enabled: protocolOptimizationEnabled,
@@ -557,6 +563,7 @@ public final class AppStore {
         corePerformanceProfile = CorePerformanceProfile(
             rawValue: userDefaults.string(forKey: "corePerformanceProfile") ?? ""
         ) ?? .lightweight
+        allowInsecureTrojan = userDefaults.bool(forKey: "allowInsecureTrojan")
         autoConnectOnLaunch = userDefaults.bool(forKey: "autoConnectOnLaunch")
         hideDockIconWhenClosed = userDefaults.bool(forKey: "hideDockIconWhenClosed")
         if userDefaults.object(forKey: "automaticallyInstallUpdates") != nil {
@@ -590,10 +597,17 @@ public final class AppStore {
                         self.lastErrorMessage = error.localizedDescription
                     }
                     await self.loadLegacyQuotas()
+                    await self.refreshInsecureTrojanProfileFlags()
                 }
             } else {
                 // Preserve immediate inspection for callers constructing a standalone store.
-                do { applySource(try ConfigurationService.Source(profile.managedConfigURL)) }
+                do {
+                    let source = try ConfigurationService.Source(profile.managedConfigURL)
+                    applySource(source)
+                    if source.settings.hasInsecureTrojanSkipCertVerify {
+                        insecureTrojanProfileIDs.insert(profile.id)
+                    }
+                }
                 catch { lastErrorMessage = error.localizedDescription }
             }
         }

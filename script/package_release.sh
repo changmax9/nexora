@@ -50,7 +50,7 @@ if [[ ! -x "$APP_BUNDLE/Contents/Resources/mihomo" ]]; then
   echo "error: packaged app is missing the Mihomo core" >&2
   exit 1
 fi
-if [[ "$("$APP_BUNDLE/Contents/Resources/mihomo" -v)" != *"Mihomo Meta v1.19.35-nexora.1 "* ]]; then
+if [[ "$("$APP_BUNDLE/Contents/Resources/mihomo" -v)" != *"Mihomo Meta v1.19.35-nexora.2 "* ]]; then
   echo "error: run script/build_patched_mihomo.sh before packaging" >&2
   exit 1
 fi

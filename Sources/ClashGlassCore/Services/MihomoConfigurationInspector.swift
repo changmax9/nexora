@@ -12,6 +12,33 @@ public struct MihomoConfigurationSettings: Equatable, Sendable {
     public let allowsProcessLookup: Bool
     public let dnsListenHost: String?
     public let dnsListenPort: Int?
+    public let hasInsecureTrojanSkipCertVerify: Bool
+
+    public init(
+        httpPort: Int,
+        socksPort: Int,
+        controllerHost: String,
+        controllerPort: Int,
+        secret: String?,
+        mode: OutboundMode,
+        tunEnabled: Bool,
+        allowsProcessLookup: Bool,
+        dnsListenHost: String?,
+        dnsListenPort: Int?,
+        hasInsecureTrojanSkipCertVerify: Bool = false
+    ) {
+        self.httpPort = httpPort
+        self.socksPort = socksPort
+        self.controllerHost = controllerHost
+        self.controllerPort = controllerPort
+        self.secret = secret
+        self.mode = mode
+        self.tunEnabled = tunEnabled
+        self.allowsProcessLookup = allowsProcessLookup
+        self.dnsListenHost = dnsListenHost
+        self.dnsListenPort = dnsListenPort
+        self.hasInsecureTrojanSkipCertVerify = hasInsecureTrojanSkipCertVerify
+    }
 }
 
 public enum MihomoConfigurationInspector {
@@ -55,8 +82,21 @@ public enum MihomoConfigurationInspector {
             tunEnabled: MihomoYAMLValue.value("enable", in: value("tun"))?.bool ?? false,
             allowsProcessLookup: value("find-process-mode")?.scalar?.string.lowercased() != "off",
             dnsListenHost: dnsListen?.host,
-            dnsListenPort: dnsListen?.port
+            dnsListenPort: dnsListen?.port,
+            hasInsecureTrojanSkipCertVerify: Self.containsInsecureTrojan(in: configuration)
         )
+    }
+
+    static func containsInsecureTrojan(in configuration: Node) -> Bool {
+        guard let proxies = MihomoYAMLValue.value("proxies", in: configuration)?.array() else {
+            return false
+        }
+        return proxies.contains { proxy in
+            let type = MihomoYAMLValue.value("type", in: proxy)?.string?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return type == "trojan" && MihomoYAMLValue.value("skip-cert-verify", in: proxy)?.bool == true
+        }
     }
 
     private static func port(_ node: Node?, field: String) throws -> Int? {

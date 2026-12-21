@@ -70,17 +70,30 @@ actor ConfigurationService {
         return try preparer.validationConfiguration(yaml: String(contentsOf: source, encoding: .utf8))
     }
 
+    func insecureTrojanProfileIDs(_ profiles: [ManagedProfile]) -> Set<UUID> {
+        var flagged = Set<UUID>()
+        for profile in profiles {
+            if let source = try? Source(profile.managedConfigURL),
+               source.settings.hasInsecureTrojanSkipCertVerify {
+                flagged.insert(profile.id)
+            }
+        }
+        return flagged
+    }
+
     func prepare(sourceURL: URL, runtimeDirectoryURL: URL, routingOverrides: [RoutingOverride],
                  privilegedTUN: Bool, disableTUN: Bool, unifiedDelay: Bool,
                  protocolOptimization: ProtocolOptimizationSettings = .standard,
-                 performanceProfile: CorePerformanceProfile = .lightweight) throws -> Candidate {
+                 performanceProfile: CorePerformanceProfile = .lightweight,
+                 allowInsecureTrojan: Bool = false) throws -> Candidate {
         try Task.checkCancellation()
         return try Candidate(preparer.prepare(
             sourceURL: sourceURL, runtimeDirectoryURL: runtimeDirectoryURL,
             routingOverrides: routingOverrides, privilegedTUN: privilegedTUN,
             disableTUN: disableTUN, unifiedDelay: unifiedDelay,
             protocolOptimization: protocolOptimization,
-            performanceProfile: performanceProfile
+            performanceProfile: performanceProfile,
+            allowInsecureTrojan: allowInsecureTrojan
         ))
     }
 

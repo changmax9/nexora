@@ -231,18 +231,54 @@ public enum CorePerformanceProfile: String, CaseIterable, Codable, Equatable, Id
 public enum TUNConfiguration {
     public static let maximumSize = 8 * 1024 * 1024
     public static let highThroughputDirective = "# nexora-performance: high-throughput\n"
+    public static let insecureTrojanDirective = "# nexora-allow-insecure-trojan: 1\n"
 
     public static func embeddingPerformanceProfile(_ profile: CorePerformanceProfile, in yaml: String) -> String {
-        guard profile == .highThroughput else { return yaml }
-        return highThroughputDirective + yaml
+        embeddingDirectives(performanceProfile: profile, allowInsecureTrojan: false, in: yaml)
+    }
+
+    public static func embeddingDirectives(
+        performanceProfile: CorePerformanceProfile,
+        allowInsecureTrojan: Bool,
+        in yaml: String
+    ) -> String {
+        var prefix = ""
+        if performanceProfile == .highThroughput {
+            prefix += highThroughputDirective
+        }
+        if allowInsecureTrojan {
+            prefix += insecureTrojanDirective
+        }
+        return prefix + yaml
+    }
+
+    public static func parseDirectives(in data: Data) -> (performanceProfile: CorePerformanceProfile, allowInsecureTrojan: Bool) {
+        let highThroughput = Data(highThroughputDirective.utf8)
+        let insecureTrojan = Data(insecureTrojanDirective.utf8)
+        var offset = 0
+        var profile: CorePerformanceProfile = .lightweight
+        var allowInsecure = false
+        while offset < data.count {
+            let remaining = data[offset...]
+            if remaining.starts(with: highThroughput) {
+                profile = .highThroughput
+                offset += highThroughput.count
+            } else if remaining.starts(with: insecureTrojan) {
+                allowInsecure = true
+                offset += insecureTrojan.count
+            } else {
+                break
+            }
+        }
+        return (profile, allowInsecure)
     }
 
     public static func requestedPerformanceProfile(in data: Data) -> CorePerformanceProfile {
-        let prefix = Data(highThroughputDirective.utf8)
-        guard data.count >= prefix.count, data.prefix(prefix.count) == prefix else {
-            return .lightweight
-        }
-        return .highThroughput
+        parseDirectives(in: data).performanceProfile
+    }
+
+    public static func requestedAllowInsecureTrojan(in data: Data) -> Bool {
+        parseDirectives(in: data).allowInsecureTrojan
     }
 
     public struct NormalizedPair {

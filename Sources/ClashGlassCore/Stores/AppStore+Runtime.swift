@@ -438,7 +438,8 @@ extension AppStore {
                 disableTUN: !connecting || stagedTunEnabled == false,
                 unifiedDelay: unifiedDelay,
                 protocolOptimization: protocolOptimizationSettings,
-                performanceProfile: corePerformanceProfile
+                performanceProfile: corePerformanceProfile,
+                allowInsecureTrojan: allowInsecureTrojan
             )
             try Task.checkCancellation()
             applyPreparedRuntimeConfiguration(preparedRuntime)
@@ -454,7 +455,8 @@ extension AppStore {
             runtimeDirectoryURL: profileRepository.runtimeDirectoryURL,
             useTUN: wantsPrivilegedTUN,
             privilegedConfigurationData: preparedRuntime.prepared.privilegedConfigurationData,
-            performanceProfile: corePerformanceProfile
+            performanceProfile: corePerformanceProfile,
+            allowInsecureTrojan: allowInsecureTrojan
         )
         coreStatus = coreService.status
         guard coreStatus == .starting else {

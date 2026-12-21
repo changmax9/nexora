@@ -68,7 +68,8 @@ extension AppStore {
             disableTUN: !isStarted || !isTunEnabled,
             unifiedDelay: unifiedDelay,
             protocolOptimization: protocolOptimizationSettings,
-            performanceProfile: corePerformanceProfile
+            performanceProfile: corePerformanceProfile,
+            allowInsecureTrojan: allowInsecureTrojan
         )
         try Task.checkCancellation()
         if case let .failure(message) = await coreService.validateConfig(

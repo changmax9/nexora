@@ -1,13 +1,24 @@
 diff --git a/adapter/outbound/trojan.go b/adapter/outbound/trojan.go
-index d581e80..e263b19 100644
+index d581e80..c0ffee1 100644
 --- a/adapter/outbound/trojan.go
 +++ b/adapter/outbound/trojan.go
-@@ -281,6 +281,8 @@ func (t *Trojan) Close() error {
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net"
++	"os"
+ 	"strconv"
+ 	"strings"
+ 
+@@ -281,6 +282,11 @@ func (t *Trojan) Close() error {
  }
  
  func NewTrojan(option TrojanOption) (*Trojan, error) {
-+	// Nexora requires an authenticated Trojan peer for both static and provider nodes.
-+	option.SkipCertVerify = false
++	// Nexora enforces authenticated Trojan peers by default; skip-cert-verify is
++	// only honored when explicitly opted in via Nexora's setting.
++	if os.Getenv("NEXORA_ALLOW_INSECURE_TROJAN") != "1" {
++		option.SkipCertVerify = false
++	}
  	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
  
  	if option.SNI == "" {
